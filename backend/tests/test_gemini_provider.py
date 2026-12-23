@@ -306,7 +306,12 @@ async def test_review_service_analyzes_reviews_fetched_by_places_client(db):
     assert "Rating: 3 - Service was slow" in prompt
     assert intelligence.reviews_analyzed_count == 2
     assert intelligence.overall_sentiment == "positive"
-    assert intelligence.positive_percentage == 80
+    # Calculated from the ratings (one 5, one 3), not taken from the AI's own figure of 80.
+    assert intelligence.positive_percentage == 50
+    assert intelligence.neutral_percentage == 50
+    # The AI pointed to no review for this theme, so it is not shown.
+    assert intelligence.praise_themes == []
+    assert intelligence.evidence["themes_removed"] == 7
     assert intelligence.analysis_provider == "gemini"
     assert intelligence.model_version == "gemini-3.5-flash-lite"
 

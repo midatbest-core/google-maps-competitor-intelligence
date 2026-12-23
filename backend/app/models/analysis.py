@@ -100,6 +100,8 @@ class IntelligenceReport(Base, TimestampMixin):
     business_opportunities: Mapped[list[dict] | None] = mapped_column(JSON)
     actionable_recommendations: Mapped[list[dict] | None] = mapped_column(JSON)
     content_ideas: Mapped[list[dict] | None] = mapped_column(JSON)
+    # How much data the report rests on, and what was missing.
+    coverage: Mapped[dict | None] = mapped_column(JSON)
 
     provider: Mapped[str | None] = mapped_column(String(50))
     model_name: Mapped[str | None] = mapped_column(String(100))

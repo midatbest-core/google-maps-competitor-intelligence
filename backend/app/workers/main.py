@@ -17,6 +17,7 @@ MAX_RETRIES_PER_BUSINESS: int = 1   # Controlled retries for transient failures
 RETRY_DELAY_SECONDS: float = 2.0
 ABANDONED_AFTER_SECONDS: int = 120  # Heartbeats arrive every 15 seconds while a worker is alive
 BROWSER_BUSY_RETRY_SECONDS: int = 15
+ANALYSIS_RETRY_SECONDS: int = 60  # Grows with every attempt
 
 # One browser per worker process: runs take turns, other jobs continue beside them.
 _collecting = False
@@ -381,14 +382,21 @@ async def intelligence_job(ctx, post_id: str):
         service = AnalysisService(db, get_ai_provider(), get_embedding_provider())
 
         # We don't fail scraping if this fails, they are decoupled.
-        analysis = await service.analyze_post(post_id)
+        analysis = await service.analyze_post(post_id, raise_errors=True)
         if analysis:
-            await service.embed_post(post_id)
+            await service.embed_post(post_id, raise_errors=True)
 
         logger.info(f"Finished intelligence job for post {post_id}")
     except Exception as e:
         logger.exception(f"Error in intelligence job for post {post_id}")
         db.rollback()
+        # A busy AI service is worth waiting for. Posts that still fail stay marked as not
+        # analysed, and can be sent again from the analytics page.
+        from arq import Retry
+        from app.providers.ai.gemini import GeminiAPIError
+        attempt = (ctx or {}).get("job_try")
+        if attempt and attempt < 4 and isinstance(e, GeminiAPIError):
+            raise Retry(defer=ANALYSIS_RETRY_SECONDS * attempt) from e
     finally:
         db.close()
 

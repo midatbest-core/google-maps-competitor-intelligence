@@ -24,8 +24,8 @@ from app.providers.ai.factory import get_ai_provider
 from app.schemas.analytics import AnalyticsSummaryResponse
 from app.schemas.analysis import IntelligenceReportResponse
 from app.schemas.competitor import CompetitorCreate, CompetitorResponse
-from app.schemas.post import PostListResponse, PostResponse
-from app.schemas.review import ReviewListResponse, ReviewResponse
+from app.schemas.post import PostListResponse, PostResponse, SimilarPostsResponse
+from app.schemas.review import ReviewIntelligenceResponse, ReviewListResponse
 from app.schemas.project import (
     ProjectCreate,
     ProjectResponse,
@@ -88,6 +88,10 @@ def get_project(project_id: str, service: ProjectService = Depends(get_project_s
 def update_project(project_id: str, project_in: ProjectUpdate, service: ProjectService = Depends(get_project_service)):
     return service.update_project(project_id, project_in)
 
+@project_router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_project(project_id: str, service: ProjectService = Depends(get_project_service)):
+    service.delete_project(project_id)
+
 @project_router.get("/{project_id}/summary", response_model=ProjectSummaryResponse)
 def get_project_summary(project_id: str, service: ProjectService = Depends(get_project_service)):
     return service.get_project_summary(project_id)
@@ -141,12 +145,12 @@ def delete_project_scrape_run(project_id: str, run_id: str, service: ScrapeServi
     service.delete_run(project_id, run_id)
 
 
-@project_router.get("/{project_id}/review-intelligence")
+@project_router.get("/{project_id}/review-intelligence", response_model=Optional[ReviewIntelligenceResponse])
 def get_review_intelligence(project_id: str, service: ReviewService = Depends(get_review_service)):
     intel = service.get_review_intelligence(project_id)
     return intel
 
-@project_router.post("/{project_id}/review-intelligence")
+@project_router.post("/{project_id}/review-intelligence", response_model=ReviewIntelligenceResponse)
 async def generate_review_intelligence(project_id: str, service: ReviewService = Depends(get_review_service)):
     return await service.analyze_project_reviews(project_id)
 
@@ -225,31 +229,17 @@ def get_project_posts(
 def get_project_post(project_id: str, post_id: str, service: PostService = Depends(get_post_service)):
     return service.get_post_detail(project_id, post_id)
 
+@project_router.get("/{project_id}/posts/{post_id}/similar", response_model=SimilarPostsResponse)
+def get_similar_posts(project_id: str, post_id: str, service: PostService = Depends(get_post_service)):
+    return service.get_similar_posts(project_id, post_id)
+
 @project_router.get("/{project_id}/analytics/summary", response_model=AnalyticsSummaryResponse)
-def get_analytics_summary(project_id: str, service: AnalyticsService = Depends(get_analytics_service)):
-    topics = service.get_topic_percentage(project_id)
-    coverage = service.get_competitor_coverage(project_id)
-    keywords = service.get_keyword_frequency(project_id)
-    publishing = service.get_publishing_patterns(project_id)
-    gaps = service.get_content_gaps(project_id)
-    detailed_topic_gaps = service.get_detailed_topic_gaps(project_id)
-    detailed_keyword_gaps = service.get_detailed_keyword_gaps(project_id)
-    detailed_content_type_gaps = service.get_content_type_gaps(project_id)
-
-    # In case some fields are not available or are empty structures
-    if not gaps:
-        gaps = {"topic_gaps": [], "keyword_gaps": []}
-
-    return {
-        "topics": topics,
-        "competitor_coverage": coverage,
-        "keywords": keywords,
-        "publishing_patterns": publishing,
-        "content_gaps": gaps,
-        "detailed_topic_gaps": detailed_topic_gaps,
-        "detailed_keyword_gaps": detailed_keyword_gaps,
-        "detailed_content_type_gaps": detailed_content_type_gaps
-    }
+def get_analytics_summary(
+    project_id: str,
+    days: Optional[int] = Query(None, ge=7, le=730, description="Only posts published in this many days"),
+    service: AnalyticsService = Depends(get_analytics_service)
+):
+    return service.get_summary(project_id, days)
 
 @scrape_router.get("/{run_id}", response_model=ScrapeRunResponse)
 def get_scrape_run(run_id: str, service: ScrapeService = Depends(get_scrape_service)):

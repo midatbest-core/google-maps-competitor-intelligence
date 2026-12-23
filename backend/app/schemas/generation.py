@@ -1,22 +1,22 @@
 from pydantic import BaseModel, Field
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Literal
 from datetime import datetime
 
 class GenerationRequest(BaseModel):
-    generation_type: str = Field(..., description="IDEA or FULL")
+    generation_type: Literal["IDEA", "FULL"]
     workflow_mode: Optional[str] = Field(None, description="MARKETING_OPPORTUNITIES or CREATE_CONTENT")
     count: int = Field(1, ge=1, le=5)
-    topic: Optional[str] = None
-    content_type: Optional[str] = None
-    keywords: Optional[List[str]] = None
-    cta_style: Optional[str] = None
-    campaign_context: Optional[str] = None
+    topic: Optional[str] = Field(None, max_length=255)
+    content_type: Optional[str] = Field(None, max_length=100)
+    keywords: Optional[List[str]] = Field(None, max_length=30)
+    cta_style: Optional[str] = Field(None, max_length=255)
+    campaign_context: Optional[str] = Field(None, max_length=2000)
     context_type: Optional[str] = None
     context_value: Optional[str] = None
     context_generation_id: Optional[str] = None
     
 class RegenerateRequest(BaseModel):
-    regeneration_reason: Optional[str] = None
+    regeneration_reason: Optional[str] = Field(None, max_length=1000)
     
 class GeneratedContentResponse(BaseModel):
     id: str

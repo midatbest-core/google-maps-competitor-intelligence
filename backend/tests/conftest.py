@@ -10,6 +10,9 @@ os.environ["REDIS_URL"] = "redis://localhost:6379/0"
 os.environ["AI_PROVIDER"] = "fake"
 
 from app.models.base import Base
+from app.providers.ai import gemini
+
+gemini.RETRY_BASE_SECONDS = 0  # Retries are tested without waiting for them.
 SQLALCHEMY_DATABASE_URL = "sqlite:///:memory:"
 
 engine = create_engine(

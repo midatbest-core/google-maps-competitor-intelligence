@@ -3,7 +3,7 @@ import abc
 from app.schemas.analysis import AIAnalysisResult
 
 class AIProvider(abc.ABC):
-    """Base class for AI providers (Gemini, OpenAI, etc.)."""
+    """Base class for AI providers (Gemini, or the fake one used in tests)."""
     
     @property
     @abc.abstractmethod

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import re
 from typing import Any, TypeVar
@@ -15,6 +16,8 @@ from app.schemas.generation import AIStructuredOutput
 from .base import AIProvider
 
 
+MAX_ATTEMPTS = 3
+RETRY_BASE_SECONDS = 1.0
 GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta"
 _MODEL_NAME_PATTERN = re.compile(r"^[A-Za-z0-9._-]+$")
 _SchemaType = TypeVar("_SchemaType", bound=BaseModel)
@@ -34,6 +37,27 @@ class GeminiAPIError(GeminiProviderError):
 
 class GeminiResponseError(GeminiProviderError, ValueError):
     """Gemini returned a missing, malformed, or schema-invalid response."""
+
+def raise_for_gemini_status(response: httpx.Response, model_name: str) -> None:
+    if response.status_code < 400:
+        return
+    if response.status_code in {401, 403}:
+        raise GeminiConfigurationError(
+            "Gemini rejected the configured API credentials or permissions"
+        )
+    if response.status_code == 429:
+        raise GeminiAPIError("Gemini API quota or rate limit exceeded")
+    if response.status_code == 404:
+        raise GeminiConfigurationError(
+            f"Configured Gemini model '{model_name}' is unavailable "
+            "for generation"
+        )
+    if response.status_code >= 500:
+        raise GeminiAPIError("Gemini API is temporarily unavailable")
+    raise GeminiAPIError(
+        f"Gemini API rejected the request (HTTP {response.status_code})"
+    )
+
 
 class GeminiProvider(AIProvider):
     def __init__(
@@ -139,21 +163,30 @@ class GeminiProvider(AIProvider):
         owns_client = self._http_client is None
 
         try:
-            try:
-                response = await client.post(
-                    url,
-                    headers={
-                        "x-goog-api-key": self.api_key,
-                        "Content-Type": "application/json",
-                    },
-                    json=payload,
-                )
-            except httpx.TimeoutException as exc:
-                raise GeminiAPIError("Gemini request timed out") from exc
-            except httpx.RequestError as exc:
-                raise GeminiAPIError("Could not connect to the Gemini API") from exc
+            for attempt in range(MAX_ATTEMPTS):
+                if attempt:
+                    await asyncio.sleep(RETRY_BASE_SECONDS * 2 ** (attempt - 1))
+                last = attempt == MAX_ATTEMPTS - 1
+                try:
+                    response = await client.post(
+                        url,
+                        headers={
+                            "x-goog-api-key": self.api_key,
+                            "Content-Type": "application/json",
+                        },
+                        json=payload,
+                    )
+                except httpx.TimeoutException as exc:
+                    # Not repeated: the caller has already waited the full timeout.
+                    raise GeminiAPIError("Gemini request timed out") from exc
+                except httpx.RequestError as exc:
+                    if last:
+                        raise GeminiAPIError("Could not connect to the Gemini API") from exc
+                    continue
+                if response.status_code not in {429, 500, 502, 503, 504}:
+                    break
 
-            self._raise_for_status(response)
+            raise_for_gemini_status(response, self.model_name)
             try:
                 response_data = response.json()
             except ValueError as exc:
@@ -169,6 +202,14 @@ class GeminiProvider(AIProvider):
 
     @staticmethod
     def _extract_text(response_data: dict) -> str:
+        if isinstance(response_data, dict):
+            blocked = (response_data.get("promptFeedback") or {}).get("blockReason")
+            if blocked:
+                raise GeminiResponseError(f"Gemini declined to answer ({blocked})")
+            reason = ((response_data.get("candidates") or [{}])[0] or {}).get("finishReason")
+            if reason not in {None, "STOP", "FINISH_REASON_UNSPECIFIED"}:
+                # A cut-off answer can still look like valid text, so it is refused here.
+                raise GeminiResponseError(f"Gemini stopped before finishing its answer ({reason})")
         try:
             candidates = response_data["candidates"]
             parts = candidates[0]["content"]["parts"]
@@ -183,23 +224,3 @@ class GeminiProvider(AIProvider):
         if not raw_text:
             raise GeminiResponseError("Gemini returned no usable response content")
         return raw_text
-
-    def _raise_for_status(self, response: httpx.Response) -> None:
-        if response.status_code < 400:
-            return
-        if response.status_code in {401, 403}:
-            raise GeminiConfigurationError(
-                "Gemini rejected the configured API credentials or permissions"
-            )
-        if response.status_code == 429:
-            raise GeminiAPIError("Gemini API quota or rate limit exceeded")
-        if response.status_code == 404:
-            raise GeminiConfigurationError(
-                f"Configured Gemini model '{self.model_name}' is unavailable "
-                "for generation"
-            )
-        if response.status_code >= 500:
-            raise GeminiAPIError("Gemini API is temporarily unavailable")
-        raise GeminiAPIError(
-            f"Gemini API rejected the request (HTTP {response.status_code})"
-        )

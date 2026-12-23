@@ -8,8 +8,12 @@ from app.models.project import Project
 from app.models.competitor import ProjectCompetitor
 from app.models.post import Post, PostMedia
 from app.models.profile import BusinessProfile
-from app.models.analysis import AIAnalysis
+from app.models.analysis import AIAnalysis, PostEmbedding
 from app.models.auth import Workspace
+from app.repositories.analysis_repo import latest_analysis
+
+def newest_analysis(post: Post) -> Optional[AIAnalysis]:
+    return max(post.ai_analyses, key=lambda a: (a.analyzed_at, a.id), default=None)
 
 class PostService:
     def __init__(self, db: Session, workspace: Workspace = None):
@@ -55,13 +59,13 @@ class PostService:
         # Joins for filtering
         if has_analysis is not None or topic or content_type:
             # We need to outer join analysis to filter by it
-            query = query.outerjoin(AIAnalysis, AIAnalysis.post_id == Post.id)
+            query = query.outerjoin(AIAnalysis, latest_analysis())
             
         if competitor_id:
             query = query.filter(Post.business_id == competitor_id)
             
         if search:
-            query = query.filter(Post.text_content.ilike(f"%{search}%"))
+            query = query.filter(Post.text_content.icontains(search, autoescape=True))
             
         if date_from:
             query = query.filter(Post.published_date >= date_from)
@@ -88,8 +92,7 @@ class PostService:
         page = max(1, page)
         
         # Order and paginate
-        query = query.distinct()
-        query = query.order_by(desc(Post.published_date), desc(Post.id))
+        query = query.order_by(Post.published_date.desc().nulls_last(), desc(Post.id))
         query = query.offset((page - 1) * page_size).limit(page_size)
         
         posts = query.all()
@@ -123,7 +126,7 @@ class PostService:
         items = []
         for p in ordered_posts:
             # Pick first analysis if exists
-            analysis = p.ai_analyses[0] if p.ai_analyses else None
+            analysis = newest_analysis(p)
             
             items.append({
                 "id": p.id,
@@ -135,6 +138,7 @@ class PostService:
                 "source_url": p.source_url,
                 "text_content": p.text_content,
                 "published_date": p.published_date,
+                "published_precision": p.published_precision,
                 "scraped_date": p.scraped_date,
                 "analysis": analysis,
                 "media": p.media
@@ -150,6 +154,50 @@ class PostService:
             "pages": pages
         }
 
+    def get_similar_posts(self, project_id: str, post_id: str, limit: int = 5) -> Dict[str, Any]:
+        """Posts of this project's businesses that say something alike, by meaning."""
+        business_ids = self._get_project_business_ids(project_id)
+        post = self.db.query(Post).filter(Post.id == post_id, Post.business_id.in_(business_ids)).first()
+        if not post:
+            raise NotFoundError("Post not found")
+        source = (
+            self.db.query(PostEmbedding)
+            .filter(PostEmbedding.post_id == post_id, PostEmbedding.embedding_model != "fake_embedding_model")
+            .order_by(PostEmbedding.created_at.desc())
+            .first()
+        )
+        if not source:
+            return {"available": False, "items": []}
+        distance = PostEmbedding.embedding.cosine_distance(source.embedding)
+        rows = (
+            self.db.query(Post, distance)
+            .join(PostEmbedding, PostEmbedding.post_id == Post.id)
+            .filter(
+                Post.id != post_id,
+                Post.business_id.in_(business_ids),
+                # Vectors of different models cannot be compared.
+                PostEmbedding.embedding_model == source.embedding_model,
+                PostEmbedding.embedding_version == source.embedding_version,
+            )
+            .order_by(distance)
+            .limit(limit)
+            .all()
+        )
+        return {
+            "available": True,
+            "items": [
+                {
+                    "id": found.id,
+                    "business_name": found.business.business_name,
+                    "text_content": found.text_content,
+                    "published_date": found.published_date,
+                    "source_url": found.source_url,
+                    "similarity": round(1 - float(gap), 3),
+                }
+                for found, gap in rows
+            ],
+        }
+
     def get_post_detail(self, project_id: str, post_id: str) -> Dict[str, Any]:
         b_ids = self._get_project_business_ids(project_id)
         
@@ -163,7 +211,7 @@ class PostService:
         if not post:
             raise NotFoundError("Post not found")
             
-        analysis = post.ai_analyses[0] if post.ai_analyses else None
+        analysis = newest_analysis(post)
         
         return {
             "id": post.id,
@@ -175,6 +223,7 @@ class PostService:
             "source_url": post.source_url,
             "text_content": post.text_content,
             "published_date": post.published_date,
+            "published_precision": post.published_precision,
             "scraped_date": post.scraped_date,
             "analysis": analysis,
             "media": post.media

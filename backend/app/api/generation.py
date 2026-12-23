@@ -1,7 +1,9 @@
-from fastapi import APIRouter, Depends, HTTPException, status, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Query, status, BackgroundTasks
+from fastapi.concurrency import run_in_threadpool
 from typing import List
 from datetime import datetime, timezone
 import logging
+from uuid import uuid4
 
 from app.schemas.generation import GenerationRequest, RegenerateRequest, GeneratedContentResponse
 from app.services.generation_service import GenerationService
@@ -18,14 +20,17 @@ async def _enqueue_generation_jobs(contents, service: GenerationService, backgro
     now = datetime.now(timezone.utc)
     try:
         pool = await get_redis_pool()
+        # Recorded before queueing: a fast worker saves its result into the same field,
+        # and writing to it afterwards would erase that.
+        jobs = {}
         for gc in contents:
-            job_id = f"gen_{gc.id}_{int(now.timestamp())}"
-            await pool.enqueue_job("generate_content_job", gc.id, _job_id=job_id)
-            updated_context = dict(gc.source_context or {})
-            updated_context["job_id"] = job_id
-            updated_context["dispatched_at"] = now.isoformat()
-            gc.source_context = updated_context
+            jobs[gc.id] = f"gen_{gc.id}_{uuid4().hex[:8]}"
+            gc.source_context = {
+                **(gc.source_context or {}), "job_id": jobs[gc.id], "dispatched_at": now.isoformat()
+            }
         service.db.commit()
+        for content_id, job_id in jobs.items():
+            await pool.enqueue_job("generate_content_job", content_id, _job_id=job_id)
         await pool.close()
         enqueued = True
     except Exception as exc:
@@ -57,11 +62,7 @@ async def start_generation(
         service = background_tasks
         background_tasks = None
 
-    try:
-        contents = service.request_generation(project_id, payload)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-        
+    contents = await run_in_threadpool(service.request_generation, project_id, payload)
     await _enqueue_generation_jobs(contents, service, background_tasks)
         
     return contents
@@ -78,11 +79,7 @@ async def regenerate_content(
         service = background_tasks
         background_tasks = None
 
-    try:
-        gc = service.request_regeneration(project_id, content_id, payload)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
-        
+    gc = await run_in_threadpool(service.request_regeneration, project_id, content_id, payload)
     await _enqueue_generation_jobs([gc], service, background_tasks)
         
     return gc
@@ -98,38 +95,22 @@ async def retry_content_generation(
         service = background_tasks
         background_tasks = None
 
-    try:
-        gc = service.retry_generation(project_id, content_id)
-    except ValueError as e:
-        detail = str(e)
-        if "already succeeded" in detail:
-            raise HTTPException(status_code=400, detail=detail)
-        elif "already in progress" in detail:
-            raise HTTPException(status_code=409, detail=detail)
-        elif "not found" in detail.lower():
-            raise HTTPException(status_code=404, detail=detail)
-        raise HTTPException(status_code=400, detail=detail)
+    gc = await run_in_threadpool(service.retry_generation, project_id, content_id)
 
     await _enqueue_generation_jobs([gc], service, background_tasks)
 
     return gc
 
 @generation_router.get("/projects/{project_id}/content", response_model=List[GeneratedContentResponse])
-def list_content(project_id: str, skip: int = 0, limit: int = 50, service: GenerationService = Depends(get_generation_service)):
+def list_content(project_id: str, skip: int = Query(0, ge=0), limit: int = Query(50, ge=1), service: GenerationService = Depends(get_generation_service)):
     if limit > 100:
         limit = 100
     return service.list_generated_content(project_id, skip=skip, limit=limit)
 
 @generation_router.get("/projects/{project_id}/content/intelligence/posts")
-def list_generation_post_sources(project_id: str, limit: int = 50, service: GenerationService = Depends(get_generation_service)):
-    try:
-        return service.list_competitor_post_sources(project_id, limit=limit)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+def list_generation_post_sources(project_id: str, limit: int = Query(50, ge=1, le=100), service: GenerationService = Depends(get_generation_service)):
+    return service.list_competitor_post_sources(project_id, limit=limit)
 
 @generation_router.get("/projects/{project_id}/content/{content_id}", response_model=GeneratedContentResponse)
 def get_content(project_id: str, content_id: str, service: GenerationService = Depends(get_generation_service)):
-    try:
-        return service.get_generated_content(project_id, content_id)
-    except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+    return service.get_generated_content(project_id, content_id)

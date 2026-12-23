@@ -60,15 +60,16 @@ class Settings(BaseSettings):
     DEMO_ADMIN_NAME: str = "Demo Admin"
 
     # AI Config
-    AI_PROVIDER: str = "fake"
+    AI_PROVIDER: str = "gemini"  # gemini, or fake for tests and local demos
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     GEMINI_TIMEOUT_SECONDS: float = 30.0
     GOOGLE_PLACES_API_KEY: str | None = None
     GOOGLE_PLACES_TIMEOUT_SECONDS: float = 20.0
     GOOGLE_PLACES_MAX_SEARCH_PAGES: int = 3
-    OPENAI_API_KEY: str = ""
-    EMBEDDING_PROVIDER: str = "fake"
+    # auto: Gemini when AI_PROVIDER is gemini, otherwise none. Also gemini, none or fake.
+    EMBEDDING_PROVIDER: str = "auto"
+    EMBEDDING_MODEL: str = "gemini-embedding-2"
 
     # Generation Config
     CONTENT_SIMILARITY_THRESHOLD: float = 0.90

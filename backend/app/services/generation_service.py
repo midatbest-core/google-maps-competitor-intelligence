@@ -2,12 +2,14 @@ import logging
 import json
 import asyncio
 from sqlalchemy.orm import Session
-from sqlalchemy import func, update
+from sqlalchemy import func, or_, update
 from typing import Optional, List, Dict
 from datetime import datetime, timezone, timedelta
 import hashlib
 
-from app.core.errors import NotFoundError
+from app.core.errors import ConflictError, DomainError, InvalidInputError, NotFoundError
+from app.repositories.analysis_repo import latest_analysis
+from app.services.claims import shingle_similarity, unsupported_claims
 from app.models.analysis import GeneratedContent, AIAnalysis, PostEmbedding, IntelligenceReport
 from app.models.post import Post
 from app.models.competitor import ProjectCompetitor
@@ -25,6 +27,12 @@ from app.core.config import settings
 from app.models.auth import Workspace
 
 logger = logging.getLogger(__name__)
+
+REQUEST_KEYS = {
+    "campaign_context", "workflow_mode", "context_type", "context_value", "context_generation_id",
+    "requested_topic", "requested_content_type", "requested_keywords",
+}
+MAX_POST_LENGTH = 1500  # Google's limit for the text of an update
 
 class GenerationService:
     def __init__(self, db: Session, ai_provider: AIProvider, embedding_provider: Optional[EmbeddingProvider] = None, similarity_service: Optional[SimilarityService] = None, workspace: Workspace = None):
@@ -52,7 +60,7 @@ class GenerationService:
         legacy_request = payload.workflow_mode is None
         workflow_mode = payload.workflow_mode or ("CREATE_CONTENT" if payload.generation_type == "FULL" else "LEGACY_IDEA")
         if workflow_mode not in {"MARKETING_OPPORTUNITIES", "CREATE_CONTENT", "LEGACY_IDEA"}:
-            raise ValueError("Invalid generation mode")
+            raise InvalidInputError("Invalid generation mode")
         if workflow_mode == "MARKETING_OPPORTUNITIES":
             generation_type = "IDEA"
         elif workflow_mode == "LEGACY_IDEA":
@@ -107,7 +115,8 @@ class GenerationService:
             parent_generation_id=parent.id,
             regeneration_reason=payload.regeneration_reason
         )
-        gc.source_context = parent.source_context
+        # What was asked for, not the result or the job details of the earlier draft.
+        gc.source_context = {k: v for k, v in (parent.source_context or {}).items() if k in REQUEST_KEYS}
         self.db.add(gc)
         self.db.commit()
         return gc
@@ -252,10 +261,10 @@ class GenerationService:
             if not gc:
                 raise NotFoundError("Content not found")
             if gc.status == "SUCCESS":
-                raise ValueError("Content generation has already succeeded")
+                raise DomainError("Content generation has already succeeded")
             if gc.status in ("QUEUED", "RUNNING"):
-                raise ValueError("Content generation is already in progress")
-            raise ValueError(f"Cannot retry content in state {gc.status}")
+                raise ConflictError("Content generation is already in progress")
+            raise DomainError(f"Cannot retry content in state {gc.status}")
 
         return self.db.query(GeneratedContent).filter_by(id=content_id, project_id=project_id).first()
 
@@ -274,6 +283,24 @@ class GenerationService:
         )
         self.db.commit()
 
+    def _claim(self, content_id: str, now: datetime) -> bool:
+        """Only one job may work on a draft. One that has been silent too long is taken over."""
+        abandoned = now - timedelta(seconds=settings.GENERATION_RUNNING_TIMEOUT_SECONDS)
+        claimed = self.db.execute(
+            update(GeneratedContent)
+            .where(
+                GeneratedContent.id == content_id,
+                or_(
+                    GeneratedContent.status.notin_(["RUNNING", "SUCCESS"]),
+                    (GeneratedContent.status == "RUNNING") & (GeneratedContent.updated_at < abandoned),
+                ),
+            )
+            .values(status="RUNNING", updated_at=now)
+            .execution_options(synchronize_session=False)
+        )
+        self.db.commit()
+        return claimed.rowcount == 1
+
     async def execute_generation(self, content_id: str, timeout_seconds: int = 120):
         gc = self.db.query(GeneratedContent).filter_by(id=content_id).first()
         if not gc:
@@ -285,6 +312,10 @@ class GenerationService:
             return
 
         now = datetime.now(timezone.utc)
+        if not self._claim(content_id, now):
+            logger.info(f"Content {content_id} is already being generated, skipping duplicate job")
+            return
+        self.db.refresh(gc)
         updated_context = dict(gc.source_context or {})
         updated_context["started_at"] = now.isoformat()
         updated_context["heartbeat_at"] = now.isoformat()
@@ -297,7 +328,7 @@ class GenerationService:
             business_context = self._build_business_context(gc.project_id)
             intel_context, evidence = self._build_generation_intelligence(gc.project_id, gc.source_context or {})
             
-            campaign = gc.source_context.get("campaign_context", "") if gc.source_context else ""
+            campaign = (gc.source_context or {}).get("campaign_context") or ""
             
             # 2. Build Prompt
             workflow_mode = (gc.source_context or {}).get("workflow_mode")
@@ -315,7 +346,7 @@ class GenerationService:
                     content_type=gc.content_type or "Any",
                     keywords=", ".join(gc.keywords or []),
                     cta_style=gc.cta or "Any",
-                    campaign_context=campaign
+                    campaign_context=campaign or "None given. Do not mention any offer, price or discount."
                 )
             else:
                 prompt = FULL_CONTENT_PROMPT_TEMPLATE.format(
@@ -325,9 +356,19 @@ class GenerationService:
                     content_type=gc.content_type or "Any",
                     keywords=", ".join(gc.keywords or []),
                     cta_style=gc.cta or "Any",
-                    campaign_context=campaign
+                    campaign_context=campaign or "None given. Do not mention any offer, price or discount."
                 )
                 
+            parent = self.db.get(GeneratedContent, gc.parent_generation_id) if gc.parent_generation_id else None
+            if parent:
+                earlier = parent.full_copy or parent.generated_idea or ""
+                prompt += (
+                    f"\nThis replaces an earlier draft. Write something clearly different from it:\n{earlier}\n"
+                    f"What the owner wants changed: {gc.regeneration_reason or 'not specified'}\n"
+                )
+
+            # Do not hold a database transaction open while waiting for the AI.
+            self.db.commit()
             # 3. Call AI with timeout
             raw_text, raw_dict = await asyncio.wait_for(
                 self.ai_provider.generate_content(prompt),
@@ -342,6 +383,7 @@ class GenerationService:
             except Exception as e:
                 raise ValueError(f"AI output failed validation: {e}")
             
+            request_keywords = [str(k) for k in gc.keywords or []]
             # 5. Populate and Validate duplicate
             if gc.generation_type == "IDEA":
                 candidate_text = validated_data.get("body", "")
@@ -362,7 +404,13 @@ class GenerationService:
             
             updated_context = dict(gc.source_context or {})
             updated_context["rationale"] = validated_data.get("rationale")
-            updated_context["offer"] = validated_data.get("offer")
+            # An offer can only come from the owner, never from the AI or from a competitor's post.
+            updated_context["offer"] = validated_data.get("offer") if campaign else None
+            if workflow_mode != "MARKETING_OPPORTUNITIES":
+                draft = " ".join(filter(None, [validated_data["title"], candidate_text, validated_data["cta"]]))
+                known = " ".join([business_context, campaign, gc.cta or "", " ".join(request_keywords)])
+                updated_context["check_before_publishing"] = unsupported_claims(draft, known)
+                updated_context["too_long"] = len(candidate_text) > MAX_POST_LENGTH
             updated_context["title"] = validated_data.get("title")
             updated_context["evidence"] = evidence
             gc.source_context = updated_context
@@ -377,7 +425,11 @@ class GenerationService:
                 
                 # Semantic similarity check
                 is_duplicate = False
-                if self.embedding_provider and candidate_text:
+                if self._is_near_copy(gc.project_id, candidate_text, gc.id):
+                    is_duplicate = True
+                    gc.status = "REJECTED_DUPLICATE"
+                    gc.error_message = "Almost the same as an earlier draft"
+                elif self.embedding_provider and candidate_text:
                     try:
                         embedding = await asyncio.wait_for(
                             self.embedding_provider.generate_embedding(candidate_text),
@@ -459,12 +511,21 @@ class GenerationService:
             f"Project Description: {project.description or 'None'}",
         ])
 
+    def _is_near_copy(self, project_id: str, text: str, exclude_id: str) -> bool:
+        earlier = self.db.query(GeneratedContent).filter(
+            GeneratedContent.project_id == project_id,
+            GeneratedContent.id != exclude_id,
+            GeneratedContent.status == "SUCCESS",
+        ).order_by(GeneratedContent.created_at.desc()).limit(50)
+        return any(shingle_similarity(text, gc.full_copy or gc.generated_idea or "") >= 0.8 for gc in earlier)
+
     def _is_semantic_duplicate(self, project_id: str, embedding: List[float], exclude_id: str) -> bool:
         # Check against previous generated content in the same project using SimilarityService
         # We fetch recent generations with embeddings
         history = self.db.query(GeneratedContent).filter(
             GeneratedContent.project_id == project_id,
             GeneratedContent.id != exclude_id,
+            GeneratedContent.status == "SUCCESS",
             GeneratedContent.embedding.isnot(None)
         ).order_by(GeneratedContent.created_at.desc()).limit(settings.GENERATION_MAX_GENERATED_HISTORY).all()
         
@@ -483,15 +544,15 @@ class GenerationService:
         context_parts = []
         
         if topic_gaps:
-            topics_str = ", ".join([f"{t['topic']} (Gap: {t['gap_score']:.1f})" for t in topic_gaps])
+            topics_str = ", ".join([f"{t['topic']} ({t['competitor_share']:.0f}% of competitor posts, {t['own_share'] or 0:.0f}% of ours, {t['confidence']} evidence)" for t in topic_gaps])
             context_parts.append(f"Topic Gaps: {topics_str}")
             
         if kw_gaps:
-            kws_str = ", ".join([f"{k['keyword']} (Gap: {k['gap_score']:.1f})" for k in kw_gaps])
+            kws_str = ", ".join([f"{k['keyword']} ({k['competitor_share']:.0f}% of competitor posts, {k['own_share'] or 0:.0f}% of ours, {k['confidence']} evidence)" for k in kw_gaps])
             context_parts.append(f"Keyword Gaps: {kws_str}")
             
         if type_gaps:
-            types_str = ", ".join([f"{t['content_type']} (Gap: {t['gap_score']:.1f})" for t in type_gaps[:settings.GENERATION_MAX_GAPS]])
+            types_str = ", ".join([f"{t['content_type']} ({t['competitor_share']:.0f}% of competitor posts, {t['own_share'] or 0:.0f}% of ours, {t['confidence']} evidence)" for t in type_gaps[:settings.GENERATION_MAX_GAPS]])
             context_parts.append(f"Content Type Gaps: {types_str}")
             
         review_context = self._build_review_context(project_id)
@@ -514,7 +575,7 @@ class GenerationService:
         context_generation_id = request_context.get("context_generation_id")
         allowed_types = {"topic", "keyword", "content_type", "competitor_post", "marketing_opportunity"}
         if context_type and context_type not in allowed_types:
-            raise ValueError("Unsupported intelligence context")
+            raise InvalidInputError("Unsupported intelligence context")
 
         filters = {}
         if context_type in {"topic", "keyword", "content_type"}:
@@ -526,19 +587,19 @@ class GenerationService:
             name_key = {"topic": "topic", "keyword": "keyword", "content_type": "content_type"}[context_type]
             gap = next((item for item in authoritative_gaps if str(item.get(name_key, "")).casefold() == str(context_value or "").casefold()), None)
             if not gap:
-                raise ValueError("The selected content gap is no longer available. Refresh strategy data and try again.")
+                raise NotFoundError("The selected content gap is no longer available. Refresh strategy data and try again.")
             filters = {context_type: gap[name_key]}
             request_context["authoritative_gap"] = gap
         elif context_type == "competitor_post":
             competitor_ids = [row.business_id for row in self.db.query(ProjectCompetitor).filter_by(project_id=project_id, is_active=True).all()]
             post = self.db.query(Post).filter(Post.id == context_value, Post.business_id.in_(competitor_ids)).first()
             if not post:
-                raise ValueError("The selected competitor post is unavailable for this project")
+                raise NotFoundError("The selected competitor post is unavailable for this project")
             filters = {"post_id": post.id}
         elif context_type == "marketing_opportunity":
             generation = self.db.query(GeneratedContent).filter_by(id=context_generation_id, project_id=project_id).first()
             if not generation or (generation.source_context or {}).get("workflow_mode") != "MARKETING_OPPORTUNITIES":
-                raise ValueError("The selected marketing opportunity is unavailable")
+                raise NotFoundError("The selected marketing opportunity is unavailable")
             request_context["selected_opportunity"] = {
                 "id": generation.id,
                 "title": generation.topic,
@@ -553,7 +614,7 @@ class GenerationService:
             business_ids.append(project.own_business_id)
         query = self.db.query(Post, AIAnalysis, BusinessProfile.business_name).join(
             BusinessProfile, Post.business_id == BusinessProfile.id
-        ).outerjoin(AIAnalysis, AIAnalysis.post_id == Post.id).filter(Post.business_id.in_(business_ids))
+        ).outerjoin(AIAnalysis, latest_analysis()).filter(Post.business_id.in_(business_ids))
         if context_type == "competitor_post":
             query = query.filter(Post.id == filters["post_id"])
         elif context_type == "marketing_opportunity":
@@ -565,7 +626,7 @@ class GenerationService:
             else:
                 query = query.filter(col == filters[context_type])
         if not context_type:
-            candidates = query.order_by(Post.published_date.desc()).limit(100).all()
+            candidates = query.order_by(Post.published_date.desc().nulls_last()).limit(100).all()
             terms = [str(term).casefold() for term in [request_context.get("requested_topic"), request_context.get("requested_content_type"), *(request_context.get("requested_keywords") or [])] if term]
             if terms:
                 def relevance(row):
@@ -576,11 +637,11 @@ class GenerationService:
                 candidates.sort(key=lambda row: (relevance(row), row[0].published_date or datetime.min.replace(tzinfo=timezone.utc)), reverse=True)
             rows = candidates[:12]
         else:
-            rows = query.order_by(Post.published_date.desc()).limit(100 if context_type == "keyword" else 12).all()
+            rows = query.order_by(Post.published_date.desc().nulls_last()).limit(100 if context_type == "keyword" else 12).all()
         if context_type == "keyword":
             rows = [row for row in rows if filters["keyword"].casefold() in [str(k).casefold() for k in (row[1].keywords or [])]]
             rows = rows[:12]
-        comp_ids = {row.business_id for row in competitors}
+        comp_ids = {row.business_id for row in competitors} - {project.own_business_id}
         evidence_posts = []
         for post, analysis, business_name in rows:
             summary = (analysis.summary if analysis else None) or (post.text_content or "")
@@ -599,7 +660,7 @@ class GenerationService:
         if context_type in {"topic", "keyword", "content_type"}:
             gap_data = request_context.get("authoritative_gap", {})
             label = filters[context_type]
-            base_intelligence = f"Selected gap evidence only: {context_type}={label}; competitor posts={gap_data.get('competitor_frequency')}; own business posts={gap_data.get('project_frequency')}; gap multiplier={gap_data.get('gap_score')}"
+            base_intelligence = f"Selected gap evidence only: {context_type}={label}; competitor posts={gap_data.get('competitor_frequency')}; own business posts={gap_data.get('project_frequency')}; average share of competitor posts={gap_data.get('competitor_share')}%; share of own posts={gap_data.get('own_share')}%; strength of evidence={gap_data.get('confidence')}"
         elif context_type in {"competitor_post", "marketing_opportunity"}:
             base_intelligence = "Use the selected source item and its linked evidence as the primary context. Do not blend unrelated gaps or posts."
         else:
@@ -652,9 +713,9 @@ class GenerationService:
         competitor_ids = [row.business_id for row in competitors]
         rows = self.db.query(Post, AIAnalysis, BusinessProfile.business_name).join(
             BusinessProfile, Post.business_id == BusinessProfile.id
-        ).outerjoin(AIAnalysis, AIAnalysis.post_id == Post.id).filter(
+        ).outerjoin(AIAnalysis, latest_analysis()).filter(
             Post.business_id.in_(competitor_ids)
-        ).order_by(Post.published_date.desc()).limit(min(max(limit, 1), 100)).all()
+        ).order_by(Post.published_date.desc().nulls_last()).limit(min(max(limit, 1), 100)).all()
         return [{
             "id": post.id,
             "business_name": name,

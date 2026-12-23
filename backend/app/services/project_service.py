@@ -1,5 +1,5 @@
 from sqlalchemy.orm import Session
-from app.core.errors import InvalidInputError, NotFoundError
+from app.core.errors import ConflictError, InvalidInputError, NotFoundError
 from app.repositories.project_repo import ProjectRepository
 from app.repositories.business_repo import BusinessProfileRepository
 from app.schemas.project import ProjectCreate
@@ -13,8 +13,9 @@ from app.models.discovery import DiscoveryRun, DiscoveryCandidate
 from app.models.analysis import GeneratedContent
 from app.models.post import Post
 from app.schemas.project import ProjectCreate, ProjectUpdate, ProjectSummaryResponse
-from sqlalchemy import select, func, desc
+from sqlalchemy import delete, select, func, desc
 import logging
+from app.services.scrape_service import ACTIVE_STATUSES
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,20 @@ class ProjectService:
         self.db.commit()
         self.db.refresh(project)
         return project
+
+    def delete_project(self, project_id: str) -> None:
+        """Removes the project with its runs, reports and drafts.
+
+        Businesses and their posts stay, because other projects may follow them too.
+        """
+        project = self._verify_project(project_id)
+        active = self.db.scalar(select(func.count(ScrapeRun.id)).where(
+            ScrapeRun.project_id == project_id, ScrapeRun.status.in_(ACTIVE_STATUSES)
+        ))
+        if active:
+            raise ConflictError("A collection is still running. Cancel it before deleting the project.")
+        self.db.execute(delete(Project).where(Project.id == project.id))
+        self.db.commit()
 
     def get_project_summary(self, project_id: str) -> ProjectSummaryResponse:
         project = self._verify_project(project_id)

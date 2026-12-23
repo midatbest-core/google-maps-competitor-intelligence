@@ -27,6 +27,7 @@ class PostResponse(BaseModel):
     source_url: Optional[str]
     text_content: Optional[str]
     published_date: Optional[datetime]
+    published_precision: Optional[str] = None
     scraped_date: datetime
     
     # We will embed one analysis if available
@@ -41,3 +42,15 @@ class PostListResponse(BaseModel):
     page: int
     page_size: int
     pages: int
+
+class SimilarPost(BaseModel):
+    id: str
+    business_name: str
+    text_content: Optional[str] = None
+    published_date: Optional[datetime] = None
+    source_url: Optional[str] = None
+    similarity: float
+
+class SimilarPostsResponse(BaseModel):
+    available: bool  # False when this post has no embedding
+    items: List[SimilarPost]

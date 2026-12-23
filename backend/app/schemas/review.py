@@ -48,6 +48,7 @@ class ReviewIntelligenceResponse(BaseModel):
     weaknesses: Optional[List[str]] = None
     business_opportunities: Optional[List[str]] = None
     recommended_actions: Optional[List[str]] = None
+    evidence: Optional[dict] = None
     analysis_provider: Optional[str] = None
     model_version: Optional[str] = None
     analyzed_at: datetime
