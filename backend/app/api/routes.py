@@ -21,7 +21,7 @@ from app.core.arq import get_redis_pool
 from app.services.outbox_service import OutboxDispatcher
 from app.core.database import get_db
 from app.providers.ai.factory import get_ai_provider
-from app.schemas.analytics import AnalyticsSummaryResponse
+from app.schemas.analytics import AnalyticsSummaryResponse, ChangesResponse
 from app.schemas.analysis import IntelligenceReportResponse
 from app.schemas.competitor import CompetitorCreate, CompetitorResponse
 from app.schemas.post import PostListResponse, PostResponse, SimilarPostsResponse
@@ -232,6 +232,14 @@ def get_project_post(project_id: str, post_id: str, service: PostService = Depen
 @project_router.get("/{project_id}/posts/{post_id}/similar", response_model=SimilarPostsResponse)
 def get_similar_posts(project_id: str, post_id: str, service: PostService = Depends(get_post_service)):
     return service.get_similar_posts(project_id, post_id)
+
+@project_router.get("/{project_id}/analytics/changes", response_model=ChangesResponse)
+def get_analytics_changes(
+    project_id: str,
+    days: int = Query(30, ge=7, le=365, description="Compares this many days with the same time before"),
+    service: AnalyticsService = Depends(get_analytics_service)
+):
+    return service.get_changes(project_id, days)
 
 @project_router.get("/{project_id}/analytics/summary", response_model=AnalyticsSummaryResponse)
 def get_analytics_summary(

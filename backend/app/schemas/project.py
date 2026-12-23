@@ -1,3 +1,4 @@
+from datetime import datetime
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from typing import Annotated, Optional
 
@@ -30,4 +31,5 @@ class ProjectSummaryResponse(BaseModel):
     intelligence_count: int = 0
     latest_scrape: Optional[str] = None
     latest_scrape_status: Optional[str] = None
+    latest_scrape_at: Optional[datetime] = None
     discovery_count: int

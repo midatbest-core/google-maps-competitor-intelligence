@@ -97,6 +97,47 @@ class Coverage(BaseModel):
     warnings: List[str]
 
 
+class MatrixRow(BaseModel):
+    business_id: str
+    business_name: str
+    is_own: bool
+    analyzed: int
+    shares: List[Optional[float]]
+
+
+class TopicMatrix(BaseModel):
+    topics: List[str]
+    rows: List[MatrixRow]
+
+
+class BusinessChange(BaseModel):
+    business_id: str
+    business_name: str
+    is_own: bool
+    comparable: bool  # False when the earlier period was not fully collected
+    before: Optional[int]
+    after: int
+
+
+class TopicChange(BaseModel):
+    topic: str
+    before: int
+    after: int
+    before_share: float
+    after_share: float
+    change: float
+    evidence_post_ids: List[str]
+
+
+class ChangesResponse(BaseModel):
+    days: int
+    businesses: List[BusinessChange]
+    topics: List[TopicChange]
+    posts_before: int
+    posts_after: int
+    enough_data: bool
+
+
 class AnalyticsSummaryResponse(BaseModel):
     coverage: Coverage
     topics: List[TopicFrequency]
@@ -104,6 +145,7 @@ class AnalyticsSummaryResponse(BaseModel):
     keywords: List[KeywordFrequency]
     publishing_patterns: PublishingPatterns
     timeline: Timeline
+    matrix: TopicMatrix
     content_gaps: ContentGaps
     detailed_topic_gaps: List[DetailedTopicGap]
     detailed_keyword_gaps: List[DetailedKeywordGap]

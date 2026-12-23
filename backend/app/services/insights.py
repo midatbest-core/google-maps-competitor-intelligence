@@ -27,6 +27,7 @@ SYNTHETIC_EXCLUDED_KEYWORDS = {
     "none", "n/a", "null", "undefined", "unknown", "na",
 }
 MAX_EVIDENCE = 10
+MIN_POSTS_FOR_CHANGE = 5
 _FILLER = {"a", "an", "and", "at", "for", "in", "of", "on", "our", "the", "to", "with", "your"}
 
 
@@ -274,6 +275,78 @@ def timeline(data: ProjectData) -> dict:
             periods.append({"start": current.date().isoformat(), "counts": dict(counts.get(current, {}))})
             current = bucket(current + timedelta(days=7 if weekly else 32))
     return {"unit": "week" if weekly else "month", "periods": periods[-60:], "too_vague": len(dated) - len(usable)}
+
+
+def matrix(data: ProjectData, topics: list[dict], limit: int = 8) -> dict:
+    """What each business talks about: topic shares side by side."""
+    shown = [t["label"] for t in topics[:limit]]
+    rows = []
+    for business_id in ([data.own_id] if data.own_id else []) + data.competitor_ids:
+        posts = data.analysed(business_id)
+        used = Counter(label_key(label) for p in posts for label in topic_labels(p))
+        rows.append({
+            "business_id": business_id,
+            "business_name": data.names.get(business_id, "Unknown"),
+            "is_own": business_id == data.own_id,
+            "analyzed": len(posts),
+            "shares": [round(used[label_key(t)] / len(posts) * 100, 1) if posts else None for t in shown],
+        })
+    return {"topics": shown, "rows": rows}
+
+
+def changes(data: ProjectData, days: int) -> dict:
+    """The last `days` against the same number of days before. `data` must hold all posts.
+
+    A collection reads only the newest posts of a business. If none of them is older than
+    the earlier period, that period may be incomplete, so the business is left out.
+    """
+    now = datetime.now(timezone.utc)
+    middle, start = now - timedelta(days=days), now - timedelta(days=2 * days)
+    businesses, before, after = [], [], []
+    for business_id in ([data.own_id] if data.own_id else []) + data.competitor_ids:
+        dated = [p for p in data.by_business.get(business_id, []) if p.published]
+        earlier = [p for p in dated if start <= p.published < middle]
+        recent = [p for p in dated if p.published >= middle]
+        comparable = any(p.published < start for p in dated)
+        if comparable and business_id != data.own_id:
+            before += earlier
+            after += recent
+        businesses.append({
+            "business_id": business_id, "business_name": data.names.get(business_id, "Unknown"),
+            "is_own": business_id == data.own_id, "comparable": comparable,
+            "before": len(earlier) if comparable else None, "after": len(recent),
+        })
+
+    def share(posts: list[PostRecord]) -> tuple[Counter, dict[str, str], int]:
+        used, names = Counter(), {}
+        analysed = [p for p in posts if p.analysis]
+        for post in analysed:
+            for label in topic_labels(post):
+                used[label_key(label)] += 1
+                names.setdefault(label_key(label), label)
+        return used, names, len(analysed)
+
+    old, old_names, old_total = share(before)
+    new, new_names, new_total = share(after)
+    topics = []
+    if old_total >= MIN_POSTS_FOR_CHANGE and new_total >= MIN_POSTS_FOR_CHANGE:
+        for key in {*old, *new}:
+            was, is_now = old[key] / old_total * 100, new[key] / new_total * 100
+            topics.append({
+                "topic": new_names.get(key) or old_names[key], "before": old[key], "after": new[key],
+                "before_share": round(was, 1), "after_share": round(is_now, 1), "change": round(is_now - was, 1),
+                "evidence_post_ids": [
+                    p.id for p in after + before if p.analysis and key in map(label_key, topic_labels(p))
+                ][:MAX_EVIDENCE],
+            })
+        # One post more or less is chance, not a change.
+        topics = [t for t in topics if abs(t["after"] - t["before"]) >= 2 and t["change"]]
+        topics.sort(key=lambda t: (-abs(t["change"]), t["topic"].casefold()))
+    return {
+        "days": days, "businesses": businesses, "topics": topics[:10],
+        "posts_before": old_total, "posts_after": new_total,
+        "enough_data": old_total >= MIN_POSTS_FOR_CHANGE and new_total >= MIN_POSTS_FOR_CHANGE,
+    }
 
 
 # --- how much this rests on -----------------------------------------------

@@ -247,7 +247,7 @@ async def test_search_choose_collect_through_http(api, monkeypatch):
         "test-key", http_client=httpx.AsyncClient(transport=httpx.MockTransport(google))
     ))
     project_id = (await api.post("/projects", json={"name": "Cafe"})).json()["id"]
-    response = await api.post(f"/projects/{project_id}/discovery", json={"query": "cafe", "location": "Pune", "radius_km": 5})
+    response = await api.post(f"/projects/{project_id}/discovery", json={"query": "cafe", "location": "Pune", "radius": 5})
     assert response.status_code == 201, response.text
     await run_worker()
     run = (await api.get(f"/projects/{project_id}/discovery-runs/{response.json()['id']}")).json()

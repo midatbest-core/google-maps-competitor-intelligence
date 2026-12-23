@@ -33,7 +33,7 @@ class PostService:
         b_ids = []
         if project.own_business_id:
             b_ids.append(project.own_business_id)
-        competitors = self.db.query(ProjectCompetitor).filter_by(project_id=project_id).all()
+        competitors = self.db.query(ProjectCompetitor).filter_by(project_id=project_id, is_active=True).all()
         b_ids.extend([c.business_id for c in competitors])
         return b_ids
 

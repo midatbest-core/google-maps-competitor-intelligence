@@ -135,6 +135,7 @@ class ProjectService:
             intelligence_count=intel_count,
             latest_scrape=latest_scrape.id if latest_scrape else None,
             latest_scrape_status=latest_scrape.status if latest_scrape else None,
+            latest_scrape_at=(latest_scrape.end_time or latest_scrape.start_time) if latest_scrape else None,
             discovery_count=discovery_count
         )
 

@@ -136,6 +136,39 @@ def test_our_own_business_is_never_counted_as_a_competitor(db):
     assert [g["topic"] for g in summary["detailed_topic_gaps"]] == ["Theirs"]
 
 
+def test_changes_only_use_businesses_with_enough_history(db):
+    m = Market(db)
+    known, recent = m.rivals
+    m.post(known, "Old", days_ago=90)
+    m.post(known, "Coffee", days_ago=45, times=4)
+    m.post(known, "Brunch", days_ago=45, times=1)
+    m.post(known, "Brunch", days_ago=5, times=6)
+    m.post(recent, "Pizza", days_ago=5, times=9)  # nothing older was collected
+    changes = AnalyticsService(db).get_changes(m.project.id, 30)
+    assert [(t["topic"], t["change"]) for t in changes["topics"]] == [("Brunch", 80.0), ("Coffee", -80.0)]
+    rows = {b["business_name"]: (b["comparable"], b["before"], b["after"]) for b in changes["businesses"]}
+    assert rows == {"Us": (False, None, 0), "Rival 1": (True, 5, 6), "Rival 2": (False, None, 9)}
+
+
+def test_small_numbers_are_not_called_a_change(db):
+    m = Market(db, competitors=1)
+    m.post(m.rivals[0], "A", days_ago=90)
+    m.post(m.rivals[0], "A", days_ago=45, times=2)
+    m.post(m.rivals[0], "B", days_ago=5, times=2)
+    changes = AnalyticsService(db).get_changes(m.project.id, 30)
+    assert changes["topics"] == [] and not changes["enough_data"]
+
+
+def test_the_matrix_shows_shares_and_leaves_unknown_empty(db):
+    m = Market(db)
+    m.post(m.own, "Brunch")
+    m.post(m.rivals[0], "Brunch", times=3)
+    m.post(m.rivals[0], "Coffee")
+    matrix = m.summary()["matrix"]
+    assert matrix["topics"] == ["Brunch", "Coffee"]
+    assert [r["shares"] for r in matrix["rows"]] == [[100.0, 0.0], [75.0, 25.0], [None, None]]
+
+
 # --- reports ---------------------------------------------------------------
 
 class ScriptedAI(FakeAIProvider):

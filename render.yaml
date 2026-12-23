@@ -21,6 +21,10 @@ services:
         value: gemini-3.5-flash-lite
       - key: GEMINI_TIMEOUT_SECONDS
         value: "30"
+      - key: POST_SOURCE
+        value: google_maps_browser
+      - key: REVIEW_SOURCE
+        value: none
       - key: GOOGLE_PLACES_API_KEY
         sync: false
       - key: GOOGLE_PLACES_TIMEOUT_SECONDS

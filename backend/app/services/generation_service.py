@@ -383,7 +383,8 @@ class GenerationService:
             except Exception as e:
                 raise ValueError(f"AI output failed validation: {e}")
             
-            request_keywords = [str(k) for k in gc.keywords or []]
+            # What the owner asked for, before the AI's answer replaces it below.
+            requested = " ".join([gc.cta or "", *map(str, gc.keywords or [])])
             # 5. Populate and Validate duplicate
             if gc.generation_type == "IDEA":
                 candidate_text = validated_data.get("body", "")
@@ -408,7 +409,7 @@ class GenerationService:
             updated_context["offer"] = validated_data.get("offer") if campaign else None
             if workflow_mode != "MARKETING_OPPORTUNITIES":
                 draft = " ".join(filter(None, [validated_data["title"], candidate_text, validated_data["cta"]]))
-                known = " ".join([business_context, campaign, gc.cta or "", " ".join(request_keywords)])
+                known = " ".join([business_context, campaign, requested])
                 updated_context["check_before_publishing"] = unsupported_claims(draft, known)
                 updated_context["too_long"] = len(candidate_text) > MAX_POST_LENGTH
             updated_context["title"] = validated_data.get("title")

@@ -6,7 +6,7 @@ An AI-native SaaS platform for scouting, scraping, analyzing, and outperforming 
 
 ## ⚡ Quick Start: Running the Project Locally
 
-You will need **Python 3.11+** and **Node.js 18+**.
+You will need **Python 3.11+**, **Node.js 20.19+**, **PostgreSQL with pgvector** and **Redis**.
 
 ### 1. Start the Backend (Terminal 1)
 
@@ -31,9 +31,17 @@ uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 > The API will be live at: **`http://127.0.0.1:8000`**  
 > Interactive API Docs (Swagger): **`http://127.0.0.1:8000/docs`**
 
+Before the first start, create the tables with `alembic upgrade head` in `backend/`.
+
+Collections, analysis and drafts run in a **worker**, which needs its own terminal with the same environment:
+
+```bash
+arq app.workers.main.WorkerSettings
+```
+
 ---
 
-### 2. Start the Frontend (Terminal 2)
+### 2. Start the Frontend (Terminal 3)
 
 ```bash
 # Navigate to frontend
@@ -51,10 +59,10 @@ npm run dev
 
 ---
 
-### 3. Demo Login Credentials
+### 3. Sign in
 
-* **Email:** `adisshinde05@gmail.com`
-* **Password:** `12345678`
+Register an account on the login page. To offer a demo account instead, set `ENABLE_DEMO_LOGIN=true`
+and choose your own `DEMO_ADMIN_PASSWORD` in the environment. Never write a password into this file.
 
 ---
 
@@ -68,47 +76,47 @@ docker-compose up --build
 
 ---
 
-## 🧭 Application Architecture & Workflow
+## 🧭 How it works
 
-The platform enforces a clean, decoupled 4-step workflow:
+1. **Discovery** searches the official Google Places API (New) around a location and checks distance, duplicates and closed businesses.
+2. **Competitors** are chosen from the results or added by Google Maps link. One business can be marked as your own.
+3. **Collection** reads the public updates of the chosen businesses, one at a time. A blocked or unreadable page is reported as a failure, never as "no posts". Runs can be paused, resumed and cancelled, and continue after a crash.
+4. **Intelligence** compares the share of posts per topic, so a busy competitor does not distort the picture. Reports must cite collected posts or reviews. Statements without a valid source are removed.
+5. **Content** drafts use these findings. Prices, discounts and promises you did not provide are pointed out before you publish.
 
-```
-[ 1. Discovery Scout ] ──▶ [ 2. Competitor Roster ] ──▶ [ 3. Scraping Pipeline ] ──▶ [ 4. AI Studio ]
-  Google Places API           Select / Add Directly       Playwright Scraper          Content Strategy &
-  Radius in km (2-50km)       Designate Own Business      Posts & Reviews             Gemini Generator
-```
+### Limits worth knowing
 
-### 1. Discovery Scout (`/projects/:id/discovery`)
-* **Decoupled from Scraping:** Finds candidates without auto-triggering scraping.
-* Select search range in kilometers (presets: **2 km, 5 km, 10 km, 25 km, 50 km** + slider).
-* Real-time radar scan with live polling when a scout run is in progress.
-* Multi-candidate selection with sticky floating action bar to add competitors in bulk.
+- Google offers no official way to read the updates of businesses you do not manage. Collection opens public Maps pages in a browser, which Google's terms restrict and which Google can block at any time. Set `POST_SOURCE=none` to switch it off.
+- Reviews are off by default. `REVIEW_SOURCE=google_places` uses the official API, which returns at most five reviews per business and is billed. Check Google's storage rules first.
+- Views, clicks and sales of competitors are not available, so the app never estimates them.
 
-### 2. Competitor Roster (`/projects/:id/competitors`)
-* Manage your project competitors roster.
-* Designate **Your Primary Business** (used as baseline to detect topic & keyword gaps).
-* Add direct competitors via Google Maps URL or name/address.
+### Replacing a data source
 
-### 3. Scraping Pipeline (`/projects/:id/scraping`)
-* Gathers social/Google updates and customer reviews strictly for your competitor roster.
-* Real-time live run status card with animated pulse indicators and auto-polling.
-* Windows-optimized Playwright runner executing inside dedicated Proactor loops.
-* Deep review extraction with dynamic DOM scroll container traversal.
-
-### 4. Intelligence & Studio (`/projects/:id/strategy` & `/generate`)
-* **Topic & Keyword Gap Analytics:** Compares competitor content themes against your business to find market gaps.
-* **1-Click Idea Generator:** Direct bridge from market opportunities into the AI Content Studio.
-* **Content Generation:** Produces hooks, offers, and full Google updates grounded in real customer reviews and competitor positioning.
+| Data | Setting | Interface |
+| --- | --- | --- |
+| Businesses | `DISCOVERY_PROVIDER` | `backend/app/providers/discovery/` |
+| Posts | `POST_SOURCE` | `backend/app/scraper/base.py`, `factory.py` |
+| Reviews | `REVIEW_SOURCE` | `backend/app/providers/reviews/` |
+| AI text | `AI_PROVIDER` | `backend/app/providers/ai/` |
+| Embeddings | `EMBEDDING_PROVIDER` | `backend/app/providers/embedding/` |
 
 ---
 
 ## 🛠️ Testing & Verification
 
-Run the comprehensive backend test suite:
+```bash
+cd backend
+python -m pytest tests                       # integration tests are skipped without the variables below
+```
+
+The integration tests **empty their database**, so give them one of their own. Only servers on this machine are accepted:
 
 ```bash
-.\venv\Scripts\python -m pytest backend/tests
+TEST_DATABASE_URL=postgresql+psycopg://user:password@localhost:5432/itest \
+TEST_REDIS_URL=redis://localhost:6379/1 python -m pytest tests/integration
 ```
+
+`tests/integration/test_browser_journey.py` drives the interface in Chromium against the real API, worker, database and queue. It needs Node and `npm ci` in `frontend/`. Only the answers of Google and Gemini are canned.
 
 Build the production frontend bundle:
 
@@ -119,14 +127,13 @@ npm run build
 
 ---
 
-## 📁 Key Environment Variables (`.env`)
+## 📁 Environment variables
 
-```ini
-APP_ENV=development
-DATABASE_URL=postgresql://user:password@localhost:5432/comp_intel
-SECRET_KEY=your_super_secret_jwt_key
-AI_PROVIDER=gemini
-GEMINI_API_KEY=your_gemini_api_key
-GEMINI_MODEL=gemini-2.5-flash
-GOOGLE_PLACES_API_KEY=your_google_places_api_key
-```
+`.env.example` lists the variables you are most likely to set. These have no usable default:
+
+| Variable | Needed for |
+| --- | --- |
+| `DATABASE_URL`, `REDIS_URL`, `SECRET_KEY` | Starting the app |
+| `GOOGLE_PLACES_API_KEY` | Discovery (enable "Places API (New)" and billing) |
+| `GEMINI_API_KEY` | Post analysis, reports, drafts and similar posts |
+| `CORS_ORIGINS` | Production, when the frontend has its own address |

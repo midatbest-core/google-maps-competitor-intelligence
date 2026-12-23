@@ -23,6 +23,7 @@ class Gemini:
     def __init__(self):
         self.down = False
         self.draft = "Our ovens start at five every morning. Come and taste it."
+        self.cta = "Visit us"
         self.requests = []
 
     def __call__(self, request):
@@ -51,7 +52,7 @@ class Gemini:
         return {"topic": "Fresh bread", "keywords": ["bread"], "content_type": "promotion", "summary": "Bread."}
 
     def AIStructuredOutput(self, prompt):
-        return {"topic": "Bread", "title": "Fresh", "body": self.draft, "keywords": [], "cta": "Visit us",
+        return {"topic": "Bread", "title": "Fresh", "body": self.draft, "keywords": [], "cta": self.cta,
                 "offer": "50% off", "image_concept": "Loaf", "content_type": "Update", "rationale": "r"}
 
     def CombinedIntelligenceOutput(self, prompt):
@@ -154,11 +155,12 @@ async def test_drafts_from_request_to_regeneration(api, google):
     await run_worker()
     assert (await api.get(f"{url}/{same['id']}")).json()["status"] == "REJECTED_DUPLICATE"
     google.draft = "This Saturday every coffee is free with our croissants, guaranteed."
+    google.cta = "Get 20% off"
     again = (await api.post(f"{url}/{draft['id']}/regenerate", json={"regeneration_reason": "Mention Saturday"})).json()
     await run_worker()
     again = (await api.get(f"{url}/{again['id']}")).json()
     assert again["status"] == "SUCCESS", again
-    assert again["source_context"]["check_before_publishing"] == ["free", "guarantee"]
+    assert again["source_context"]["check_before_publishing"] == ["20%", "free", "guarantee"]
     prompts = [r["contents"][0]["parts"][0]["text"] for r in google.requests if "contents" in r]
     assert "Mention Saturday" in prompts[-1] and "Our ovens start at five" in prompts[-1]
 

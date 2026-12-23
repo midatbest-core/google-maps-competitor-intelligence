@@ -114,7 +114,7 @@ class CombinedIntelligenceService:
             coverage["warnings"].append("No customer reviews were available, so nothing is said about customer opinion.")
         if dropped:
             coverage["warnings"].append(
-                f"{dropped} AI statements were removed because they did not point to a real post or review."
+                f"Statements by the AI that were removed because they did not point to a real post or review: {dropped}."
             )
         coverage["reviews"] = len(reviews)
         coverage["statements_removed"] = dropped

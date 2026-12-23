@@ -39,6 +39,7 @@ class AnalyticsService:
             "keywords": self._keywords(keywords),
             "publishing_patterns": {"posts_per_competitor": insights.activity(data)},
             "timeline": insights.timeline(data),
+            "matrix": insights.matrix(data, topics),
             "content_gaps": self._gap_names(topics, keywords),
             "detailed_topic_gaps": self._named(topic_gaps, "topic")[:10],
             "detailed_keyword_gaps": self._named(keyword_gaps, "keyword")[:20],
@@ -46,6 +47,9 @@ class AnalyticsService:
             "calls_to_action": insights.compare(data, insights.cta_labels),
             "offers": insights.compare(data, insights.offer_labels),
         }
+
+    def get_changes(self, project_id: str, days: int) -> Dict[str, Any]:
+        return insights.changes(self.load(project_id), days)
 
     def unanalyzed_post_ids(self, project_id: str, limit: int = 500) -> List[str]:
         return [p.id for p in self.load(project_id).posts if not p.analysis and p.text.strip()][:limit]
