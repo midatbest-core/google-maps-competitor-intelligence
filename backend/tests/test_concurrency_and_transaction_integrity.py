@@ -313,6 +313,7 @@ async def test_completed_competitors_never_reprocessed_on_resume(test_env, db):
     comp3.error_message = "Previous timeout"
     run.status = "PARTIAL_SUCCESS"
     db.commit()
+    service.resume_run(run.id)
 
     # Track which URLs are scraped
     scraped_urls = []

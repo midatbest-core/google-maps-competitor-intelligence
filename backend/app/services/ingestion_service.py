@@ -8,10 +8,14 @@ import hashlib
 
 from app.models.post import Post, PostMedia
 from app.models.scrape import ScrapeRunCompetitor, ScrapeObservation
+from app.scraper.google_maps.dates import is_more_precise
 from app.scraper.schemas import NormalizedPost
 from app.core.storage import StorageProvider
 
 logger = logging.getLogger(__name__)
+
+def ends_cut(text: str) -> bool:
+    return text.endswith(("…", "..."))
 
 class IngestionResult(BaseModel):
     post_id: str
@@ -69,19 +73,42 @@ class IngestionService:
             for ep in existing_posts:
                 if ep.text_content:
                     norm_existing = " ".join(ep.text_content.lower().split())
-                    if norm_existing == norm_incoming or (len(norm_incoming) > 40 and norm_incoming[:80] == norm_existing[:80]):
+                    if norm_existing == norm_incoming:
+                        return ep
+                    # A preview cut short by Google is the start of the full post. Two
+                    # complete posts that merely open the same way stay separate.
+                    if post_data.source_id and ep.source_identifier:
+                        continue
+                    if self._is_preview_of(norm_incoming, norm_existing, post_data.text_truncated):
+                        return ep
+                    if self._is_preview_of(norm_existing, norm_incoming, ends_cut(norm_existing)):
                         return ep
 
         return None
 
+    @staticmethod
+    def _is_preview_of(short: str, full: str, is_cut: bool) -> bool:
+        stem = short.rstrip(".… ")
+        return is_cut and len(stem) >= 40 and len(full) > len(stem) and full.startswith(stem)
+
     def _update_mutable_fields(self, post: Post, post_data: NormalizedPost) -> bool:
         updated = False
-        if post_data.text_content and post.text_content != post_data.text_content:
+        keeps_fuller_text = post_data.text_truncated and len(post.text_content or "") >= len(post_data.text_content or "")
+        if post_data.text_content and post.text_content != post_data.text_content and not keeps_fuller_text:
             post.text_content = post_data.text_content
+            # Analysis of the old wording no longer describes this post.
+            post.ai_analyses.clear()
+            post.embeddings.clear()
             updated = True
             
-        if post_data.published_date and post.published_date != post_data.published_date:
+        # "3 weeks ago" is measured from today, so it drifts on every run. Keep the first
+        # date seen unless the new one is more exact.
+        if post_data.published_date and (
+            post.published_date is None
+            or is_more_precise(post_data.published_precision, post.published_precision)
+        ):
             post.published_date = post_data.published_date
+            post.published_precision = post_data.published_precision
             updated = True
             
         if post_data.cta_url and post.cta_link != post_data.cta_url:
@@ -145,6 +172,7 @@ class IngestionService:
                 fingerprint=post_data.fingerprint,
                 text_content=post_data.text_content,
                 published_date=post_data.published_date,
+                published_precision=post_data.published_precision,
                 cta_link=post_data.cta_url
             )
             self.db.add(post)

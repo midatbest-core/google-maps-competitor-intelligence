@@ -34,7 +34,14 @@ class Settings(BaseSettings):
     # Storage
     LOCAL_STORAGE_DIR: str = "./data"
 
+    # Data sources. Each can be swapped without touching the rest of the app.
+    DISCOVERY_PROVIDER: str = "google_places"  # google_places, or fake for local demos
+    POST_SOURCE: str = "google_maps_browser"  # google_maps_browser or none
+    # google_places uses the billed Place Details "reviews" field (at most 5 per business).
+    REVIEW_SOURCE: str = "none"  # google_places or none
+
     # Scraper config
+    SCRAPER_MAX_POSTS: int = 50  # per business and run
     SCRAPER_MAX_RETRIES: int = 3
     SCRAPER_DELAY_MIN: int = 2
     SCRAPER_DELAY_MAX: int = 5

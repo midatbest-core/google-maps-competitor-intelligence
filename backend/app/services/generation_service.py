@@ -7,6 +7,7 @@ from typing import Optional, List, Dict
 from datetime import datetime, timezone, timedelta
 import hashlib
 
+from app.core.errors import NotFoundError
 from app.models.analysis import GeneratedContent, AIAnalysis, PostEmbedding, IntelligenceReport
 from app.models.post import Post
 from app.models.competitor import ProjectCompetitor
@@ -39,13 +40,13 @@ class GenerationService:
             return
         project = self.db.query(Project).filter_by(id=project_id).first()
         if not project or project.workspace_id != self.workspace.id:
-            raise ValueError("Not authorized to access this project")
+            raise NotFoundError("Not authorized to access this project")
 
     def request_generation(self, project_id: str, payload: GenerationRequest) -> List[GeneratedContent]:
         self._verify_project(project_id)
         project = self.db.query(Project).filter_by(id=project_id).first()
         if not project:
-            raise ValueError("Project not found")
+            raise NotFoundError("Project not found")
 
         contents = []
         legacy_request = payload.workflow_mode is None
@@ -93,7 +94,7 @@ class GenerationService:
         self._verify_project(project_id)
         parent = self.db.query(GeneratedContent).filter_by(id=content_id, project_id=project_id).first()
         if not parent:
-            raise ValueError("Content not found")
+            raise NotFoundError("Content not found")
 
         gc = GeneratedContent(
             project_id=project_id,
@@ -115,7 +116,7 @@ class GenerationService:
         self._verify_project(project_id)
         gc = self.db.query(GeneratedContent).filter_by(id=content_id, project_id=project_id).first()
         if not gc:
-            raise ValueError("Content not found")
+            raise NotFoundError("Content not found")
         # Proactively reconcile genuine stale jobs for this project without failing legitimately queued items
         if gc.status in ("QUEUED", "RUNNING"):
             self.reconcile_stale_generations(self.db, project_id=project_id)
@@ -249,7 +250,7 @@ class GenerationService:
         if result.rowcount == 0:
             gc = self.db.query(GeneratedContent).filter_by(id=content_id, project_id=project_id).first()
             if not gc:
-                raise ValueError("Content not found")
+                raise NotFoundError("Content not found")
             if gc.status == "SUCCESS":
                 raise ValueError("Content generation has already succeeded")
             if gc.status in ("QUEUED", "RUNNING"):
@@ -507,7 +508,7 @@ class GenerationService:
         self._verify_project(project_id)
         project = self.db.query(Project).filter_by(id=project_id).first()
         if not project:
-            raise ValueError("Project not found")
+            raise NotFoundError("Project not found")
         context_type = request_context.get("context_type")
         context_value = request_context.get("context_value")
         context_generation_id = request_context.get("context_generation_id")

@@ -2,6 +2,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy import func, distinct, desc
 from typing import List, Dict, Any
 
+from app.core.errors import NotFoundError
 from app.models.project import Project
 from app.models.competitor import ProjectCompetitor
 from app.models.post import Post
@@ -31,7 +32,7 @@ class AnalyticsService:
             return
         project = self.db.query(Project).filter_by(id=project_id).first()
         if not project or project.workspace_id != self.workspace.id:
-            raise ValueError("Not authorized to access this project")
+            raise NotFoundError("Not authorized to access this project")
 
     def _get_project_business_ids(self, project_id: str) -> List[str]:
         self._verify_project(project_id)

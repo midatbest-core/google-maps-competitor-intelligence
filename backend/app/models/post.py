@@ -18,6 +18,9 @@ class Post(Base, TimestampMixin):
     source_identifier: Mapped[str | None] = mapped_column(String(255), index=True)
     text_content: Mapped[str | None] = mapped_column(Text)
     published_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # How exact published_date is: "exact", "hour", "day", "week", "month" or "year".
+    # Google often shows only "3 weeks ago", so weekday and gap analysis must know this.
+    published_precision: Mapped[str | None] = mapped_column(String(10))
     scraped_date: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     
     # Metadata extracted natively during scraping (not AI)

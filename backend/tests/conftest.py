@@ -1,6 +1,6 @@
 import pytest
 import os
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 # Mock environment variables for testing
@@ -15,6 +15,17 @@ SQLALCHEMY_DATABASE_URL = "sqlite:///:memory:"
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}
 )
+
+# pysqlite does not send BEGIN before a SAVEPOINT, which makes rollbacks leak
+# between tests. This is the workaround from the SQLAlchemy documentation.
+@event.listens_for(engine, "connect")
+def _no_implicit_transactions(dbapi_connection, _record):
+    dbapi_connection.isolation_level = None
+
+@event.listens_for(engine, "begin")
+def _explicit_begin(connection):
+    connection.exec_driver_sql("BEGIN")
+
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 @pytest.fixture(scope="session")
@@ -32,7 +43,8 @@ def db_engine():
 def db(db_engine):
     connection = db_engine.connect()
     transaction = connection.begin()
-    session = TestingSessionLocal(bind=connection)
+    # Savepoint mode lets code under test roll back without losing the whole test.
+    session = TestingSessionLocal(bind=connection, join_transaction_mode="create_savepoint")
     
     yield session
     

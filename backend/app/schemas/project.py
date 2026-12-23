@@ -1,5 +1,7 @@
-from pydantic import BaseModel, ConfigDict
-from typing import Optional
+from pydantic import BaseModel, ConfigDict, StringConstraints
+from typing import Annotated, Optional
+
+ProjectName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
 
 class ProjectBase(BaseModel):
     name: str
@@ -7,10 +9,10 @@ class ProjectBase(BaseModel):
     own_business_id: Optional[str] = None
 
 class ProjectCreate(ProjectBase):
-    pass
+    name: ProjectName
 
 class ProjectUpdate(BaseModel):
-    name: Optional[str] = None
+    name: ProjectName = ""  # Leaving it out keeps the name; null is refused
     description: Optional[str] = None
     own_business_id: Optional[str] = None
 

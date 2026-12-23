@@ -1,5 +1,6 @@
 import logging
 from sqlalchemy.orm import Session
+from app.core.errors import DomainError, NotFoundError
 from app.models.review import ReviewIntelligence
 from app.models.project import Project
 from app.models.profile import BusinessProfile
@@ -40,7 +41,7 @@ class ReviewService:
                 BusinessProfile.id != business.id,
             ).first()
             if duplicate:
-                raise ValueError(
+                raise DomainError(
                     "Resolved Google Place ID is already assigned to another business"
                 )
             business.canonical_source_id = result.place_id
@@ -53,21 +54,21 @@ class ReviewService:
         if not project or (
             self.workspace and project.workspace_id != self.workspace.id
         ):
-            raise ValueError("Project not found")
+            raise NotFoundError("Project not found")
 
         business_id = project.own_business_id
         if not business_id:
-            raise ValueError("Project has no own business configured")
+            raise DomainError("Project has no own business configured")
 
         business = self.db.query(BusinessProfile).filter(BusinessProfile.id == business_id).first()
         if not business:
-            raise ValueError("Project's own business could not be found")
+            raise DomainError("Project's own business could not be found")
 
         # 1. Fetch reviews
         review_result = await self.fetch_google_reviews(business)
         reviews = review_result.reviews
         if not reviews:
-            raise ValueError(
+            raise DomainError(
                 "Google Places returned no review text for this business. "
                 "Place Details currently returns at most five reviews."
             )
@@ -142,7 +143,7 @@ class ReviewService:
     ):
         project = self.db.query(Project).filter_by(id=project_id).first()
         if not project or (self.workspace and project.workspace_id != self.workspace.id):
-            raise ValueError("Project not found")
+            raise NotFoundError("Project not found")
 
         from app.models.competitor import ProjectCompetitor
         from app.models.review import Review
@@ -152,7 +153,7 @@ class ReviewService:
         if competitor_id:
             comp = self.db.query(ProjectCompetitor).filter_by(project_id=project_id, business_id=competitor_id).first()
             if not comp and project.own_business_id != competitor_id:
-                raise ValueError("Competitor not found in project")
+                raise NotFoundError("Competitor not found in project")
             business_ids = [competitor_id]
         else:
             comp_ids = [c.business_id for c in self.db.query(ProjectCompetitor).filter_by(project_id=project_id, is_active=True).all()]

@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import select, desc
 
+from app.core.errors import NotFoundError
 from app.models.analysis import AIAnalysis, IntelligenceReport
 from app.models.auth import Workspace
 from app.models.competitor import ProjectCompetitor
@@ -35,9 +36,9 @@ class CombinedIntelligenceService:
     def _verify_project(self, project_id: str) -> Project:
         project = self.db.query(Project).filter_by(id=project_id).first()
         if not project:
-            raise ValueError("Project not found")
+            raise NotFoundError("Project not found")
         if self.workspace and project.workspace_id != self.workspace.id:
-            raise ValueError("Not authorized to access this project")
+            raise NotFoundError("Not authorized to access this project")
         return project
 
     def get_latest_report(self, project_id: str) -> Optional[IntelligenceReport]:

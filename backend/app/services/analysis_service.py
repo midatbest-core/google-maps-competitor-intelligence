@@ -4,6 +4,7 @@ from sqlalchemy.exc import IntegrityError
 from typing import Optional, List
 import json
 
+from app.core.errors import NotFoundError
 from app.models.post import Post
 from app.models.analysis import AIAnalysis, PostEmbedding
 from app.schemas.analysis import AIAnalysisResult
@@ -32,7 +33,7 @@ class AnalysisService:
         own_project = self.db.query(Project).filter(Project.own_business_id == post.business_id, Project.workspace_id == self.workspace.id).first()
         comp_project = self.db.query(Project).join(ProjectCompetitor, Project.id == ProjectCompetitor.project_id).filter(ProjectCompetitor.business_id == post.business_id, Project.workspace_id == self.workspace.id).first()
         if not own_project and not comp_project:
-            raise ValueError("Not authorized to access this post")
+            raise NotFoundError("Not authorized to access this post")
 
     async def analyze_post(self, post_id: str) -> Optional[AIAnalysis]:
         """Analyzes a post, returning the AIAnalysis record. Idempotent."""

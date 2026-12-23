@@ -1,4 +1,4 @@
-from .base import DiscoveryProvider
+from .base import DiscoveryError, DiscoveryProvider, DiscoveryResult
 from app.schemas.discovery import DiscoveryCandidateSchema
 from typing import List
 
@@ -28,10 +28,15 @@ class FakeDiscoveryProvider(DiscoveryProvider):
     def provider_name(self) -> str:
         return "fake_discovery"
 
-    async def discover(self, query: str = None, location: str = None, latitude: float = None, longitude: float = None, radius: int = None, category: str = None) -> List[DiscoveryCandidateSchema]:
+    async def discover(self, query: str = None, location: str = None, latitude: float = None, longitude: float = None, radius: float = None, category: str = None, max_results: int = 20) -> DiscoveryResult:
         if self.should_fail:
-            raise Exception("Fake discovery provider failure")
-        return self.candidates
+            raise DiscoveryError("Fake discovery provider failure")
+        return DiscoveryResult(
+            candidates=self.candidates[:max_results],
+            center_latitude=latitude,
+            center_longitude=longitude,
+            more_available=len(self.candidates) > max_results,
+        )
         
     async def close(self):
         pass

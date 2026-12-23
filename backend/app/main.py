@@ -14,6 +14,9 @@ from app.api.auth import auth_router
 from app.core.logging import setup_logging
 from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
+from app.core.errors import DomainError
+from app.providers.ai.gemini import GeminiAPIError, GeminiConfigurationError, GeminiResponseError
+from app.providers.places import GooglePlacesAPIError
 import logging
 
 setup_logging()
@@ -32,6 +35,23 @@ app.add_middleware(
     max_age=600,
 )
 
+@app.exception_handler(DomainError)
+async def domain_error_handler(request: Request, exc: DomainError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": str(exc)})
+
+# Failures of an outside service are not failures of this API, and the user should see which it was.
+@app.exception_handler(GeminiConfigurationError)
+async def ai_not_configured_handler(request: Request, exc: Exception):
+    logger.error(f"AI provider is not configured: {exc}")
+    return JSONResponse(status_code=503, content={"detail": str(exc)})
+
+@app.exception_handler(GeminiAPIError)
+@app.exception_handler(GeminiResponseError)
+@app.exception_handler(GooglePlacesAPIError)
+async def upstream_error_handler(request: Request, exc: Exception):
+    logger.warning(f"Upstream error on {request.method} {request.url.path}: {exc}")
+    return JSONResponse(status_code=502, content={"detail": str(exc)})
+
 # Global unhandled exception handler to guarantee CORS headers on 500 responses
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
@@ -49,10 +69,6 @@ app.include_router(analytics_router)
 app.include_router(intelligence_router)
 app.include_router(discovery_router)
 app.include_router(generation_router)
-
-@app.get("/health")
-async def health_check():
-    return {"status": "ok"}
 
 @app.on_event("startup")
 async def on_startup():
@@ -95,9 +111,11 @@ if os.path.exists(frontend_dist):
     async def serve_spa(full_path: str):
         # Don't hijack API or docs routes
         if full_path.startswith(("api", "docs", "redoc", "openapi.json", "health")):
-            return {"error": "Not Found"}
-        target_file = os.path.join(frontend_dist, full_path)
-        if os.path.isfile(target_file):
+            return JSONResponse(status_code=404, content={"detail": "Not Found"})
+        target_file = os.path.realpath(os.path.join(frontend_dist, full_path))
+        # A path such as ../../backend/.env must not leave the frontend folder.
+        inside = target_file.startswith(os.path.realpath(frontend_dist) + os.sep)
+        if inside and os.path.isfile(target_file):
             return FileResponse(target_file)
         index_file = os.path.join(frontend_dist, "index.html")
         if os.path.exists(index_file):

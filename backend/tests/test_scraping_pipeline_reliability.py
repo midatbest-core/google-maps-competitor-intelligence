@@ -24,7 +24,10 @@ async def test_sequential_run_numbering(db):
     member = WorkspaceMember(workspace_id=ws.id, user_id=user.id, role="OWNER")
     db.add(member)
     project = Project(id=str(uuid4()), name="Project Seq", workspace_id=ws.id)
-    db.add(project)
+    rival = BusinessProfile(id=str(uuid4()), business_name="Rival Seq")
+    db.add_all([project, rival])
+    db.flush()
+    db.add(ProjectCompetitor(project_id=project.id, business_id=rival.id))
     db.commit()
 
     service = ScrapeService(db, workspace=ws)

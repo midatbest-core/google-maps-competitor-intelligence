@@ -3,6 +3,7 @@ from sqlalchemy import select, func, or_, desc, asc, distinct
 from typing import List, Dict, Any, Optional
 from datetime import datetime
 
+from app.core.errors import NotFoundError
 from app.models.project import Project
 from app.models.competitor import ProjectCompetitor
 from app.models.post import Post, PostMedia
@@ -20,7 +21,7 @@ class PostService:
             raise ValueError("Authentication required")
         project = self.db.query(Project).filter_by(id=project_id, workspace_id=self.workspace.id).first()
         if not project:
-            raise ValueError("Project not found or not authorized")
+            raise NotFoundError("Project not found or not authorized")
         return project
 
     def _get_project_business_ids(self, project_id: str) -> List[str]:
@@ -160,7 +161,7 @@ class PostService:
         ).first()
         
         if not post:
-            raise ValueError("Post not found")
+            raise NotFoundError("Post not found")
             
         analysis = post.ai_analyses[0] if post.ai_analyses else None
         

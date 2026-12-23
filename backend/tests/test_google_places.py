@@ -67,6 +67,9 @@ async def test_fetch_reviews_uses_stored_place_id_and_correct_field_mask():
             "publish_time": "2026-10-01T10:00:00Z",
             "relative_publish_time": "a month ago",
             "author_name": "Customer",
+            "author_photo_url": None,
+            "source_id": None,
+            "language": None,
         }
     ]
 

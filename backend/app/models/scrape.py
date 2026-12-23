@@ -1,5 +1,5 @@
 from sqlalchemy.orm import Mapped, mapped_column, relationship
-from sqlalchemy import String, ForeignKey, Integer, DateTime, Text, JSON, UniqueConstraint, Boolean
+from sqlalchemy import String, ForeignKey, Integer, DateTime, Text, JSON, UniqueConstraint, Boolean, Index
 from datetime import datetime
 from .base import Base, TimestampMixin, generate_uuid
 
@@ -19,7 +19,7 @@ class ScrapeSchedule(Base, TimestampMixin):
 
 class ScrapeRun(Base, TimestampMixin):
     __tablename__ = "scrape_runs"
-    __table_args__ = (UniqueConstraint("project_id", "run_number", name="uq_scrape_runs_project_run_number"),)
+    __table_args__ = (Index("uq_scrape_runs_project_run_number", "project_id", "run_number", unique=True),)
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=generate_uuid)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False)
@@ -27,7 +27,7 @@ class ScrapeRun(Base, TimestampMixin):
     start_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     end_time: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     heartbeat_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
-    status: Mapped[str] = mapped_column(String(50), default="QUEUED") # QUEUED, RUNNING, PARTIAL_SUCCESS, SUCCESS, FAILED
+    status: Mapped[str] = mapped_column(String(50), default="QUEUED") # QUEUED, RUNNING, PAUSED_MANUAL_INTERVENTION, PARTIAL_SUCCESS, SUCCESS, FAILED, CANCELLED
     
     # Aggregated Counters
     competitors_attempted: Mapped[int] = mapped_column(Integer, default=0)
@@ -35,6 +35,9 @@ class ScrapeRun(Base, TimestampMixin):
     competitors_failed: Mapped[int] = mapped_column(Integer, default=0)
     
     error_logs: Mapped[list | None] = mapped_column(JSON)
+
+    # How often the run was queued again after its worker died.
+    recoveries: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
 
     project = relationship("Project", back_populates="scrape_runs")
     competitor_runs = relationship(
@@ -60,7 +63,7 @@ class ScrapeRun(Base, TimestampMixin):
     def competitors_completed(self) -> int:
         if not self.competitor_runs:
             return (self.competitors_succeeded or 0) + (self.competitors_failed or 0)
-        return sum(1 for c in self.competitor_runs if c.status in ("SUCCESS", "NO_DATA", "FAILED", "ERROR"))
+        return sum(1 for c in self.competitor_runs if c.status in ("SUCCESS", "NO_DATA", "FAILED", "ERROR", "VERIFICATION_REQUIRED"))
 
     @property
     def competitors_remaining(self) -> int:
@@ -123,6 +126,20 @@ class ScrapeRunCompetitor(Base, TimestampMixin):
     new_posts: Mapped[int] = mapped_column(Integer, default=0)
     duplicates_skipped: Mapped[int] = mapped_column(Integer, default=0)
     
+    # Containers that were found on the page but could not be read.
+    posts_failed: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Machine-readable reason for a status other than SUCCESS, see CollectionReason.
+    reason_code: Mapped[str | None] = mapped_column(String(50))
+
+    # Reviews are collected separately from posts and can fail on their own.
+    review_status: Mapped[str | None] = mapped_column(String(50))  # SUCCESS, NO_DATA, ERROR, or None when not attempted
+    reviews_discovered: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    new_reviews: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    review_error: Mapped[str | None] = mapped_column(Text)
+
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     error_message: Mapped[str | None] = mapped_column(Text)
     
     scrape_run = relationship("ScrapeRun", back_populates="competitor_runs")

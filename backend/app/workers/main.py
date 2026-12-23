@@ -5,7 +5,6 @@ from app.core.config import settings
 from app.core.database import SessionLocal
 from app.models.scrape import ScrapeRun, ScrapeRunCompetitor, ScrapeObservation
 from app.models.post import Post
-from app.scraper.google_maps.adapter import GoogleMapsAdapter
 from arq.connections import RedisSettings
 from app.services.ingestion_service import IngestionService
 from app.services.media_downloader import SimpleMediaDownloader
@@ -15,10 +14,19 @@ logger = logging.getLogger(__name__)
 
 PER_BUSINESS_TIMEOUT: float = getattr(settings, "SCRAPER_PER_BUSINESS_TIMEOUT", 120.0)  # Sensible timeout per business
 MAX_RETRIES_PER_BUSINESS: int = 1   # Controlled retries for transient failures
+RETRY_DELAY_SECONDS: float = 2.0
+ABANDONED_AFTER_SECONDS: int = 120  # Heartbeats arrive every 15 seconds while a worker is alive
+BROWSER_BUSY_RETRY_SECONDS: int = 15
+
+# One browser per worker process: runs take turns, other jobs continue beside them.
+_collecting = False
 
 async def startup(ctx):
     logger.info("Worker starting up...")
-    ctx['scraper_adapter'] = GoogleMapsAdapter()
+    from app.scraper.factory import get_post_source
+    adapter = get_post_source()
+    if adapter:
+        ctx['scraper_adapter'] = adapter
 
 async def shutdown(ctx):
     logger.info("Worker shutting down...")
@@ -90,17 +98,146 @@ async def _heartbeat_worker(run_id: str, stop_event: asyncio.Event, interval_sec
                     pass
 
 
+async def _collect_posts(adapter, target_url: str):
+    """Ask the source for posts, retrying once when the failure looks temporary."""
+    from app.scraper.schemas import CollectionReason, ScrapeResult, TRANSIENT_REASONS
+
+    result = None
+    for attempt in range(MAX_RETRIES_PER_BUSINESS + 1):
+        if attempt:
+            await asyncio.sleep(RETRY_DELAY_SECONDS)
+        try:
+            result = await asyncio.wait_for(adapter.scrape(target_url), timeout=PER_BUSINESS_TIMEOUT)
+        except asyncio.TimeoutError:
+            logger.warning(f"Timeout ({PER_BUSINESS_TIMEOUT}s) on attempt {attempt+1} for {target_url}")
+            result = ScrapeResult(
+                status="ERROR",
+                reason_code=CollectionReason.TIMEOUT,
+                error_message=f"Timeout: Exceeded {int(PER_BUSINESS_TIMEOUT)}s processing business",
+            )
+        except Exception as scrape_err:
+            logger.warning(f"Error on attempt {attempt+1} for {target_url}: {scrape_err}")
+            result = ScrapeResult(
+                status="ERROR", reason_code=CollectionReason.NETWORK, error_message=str(scrape_err)
+            )
+        if result.reason_code not in TRANSIENT_REASONS:
+            break
+    return result
+
+
+async def _save_posts(db, ctx, run, c, result) -> None:
+    """Store what was collected and record exactly how it went."""
+    service = IngestionService(
+        db, LocalStorageProvider(base_dir=settings.LOCAL_STORAGE_DIR), SimpleMediaDownloader()
+    )
+    project_id, competitor_run_id, business_id = run.project_id, c.id, c.business_id
+    outcomes = {"NEW_POST": 0, "UPDATED_POST": 0, "EXISTING_POST": 0, "FAILED": 0}
+    to_analyze = []
+    for post_data in result.posts:
+        res = await service.ingest_post(
+            project_id=project_id,
+            business_id=business_id,
+            competitor_run_id=competitor_run_id,
+            post_data=post_data,
+        )
+        outcomes[res.status] = outcomes.get(res.status, 0) + 1
+        if res.status != "FAILED":
+            to_analyze.append(res.post_id)
+
+    unreadable = len(result.failures)
+    c.posts_discovered = len(result.posts) + unreadable
+    c.new_posts = outcomes["NEW_POST"]
+    c.duplicates_skipped = outcomes["UPDATED_POST"] + outcomes["EXISTING_POST"]
+    c.posts_failed = unreadable + outcomes["FAILED"]
+    c.status = result.status
+    c.reason_code = result.reason_code
+    c.error_message = result.error_message
+    if outcomes["FAILED"]:
+        saved = len(result.posts) - outcomes["FAILED"]
+        c.status = "SUCCESS" if saved else "ERROR"
+        c.reason_code = "PARTIAL" if saved else "INTERNAL"
+        c.error_message = f"{c.posts_failed} of {c.posts_discovered} posts could not be saved."
+    db.commit()
+
+    for post_id in dict.fromkeys(to_analyze):
+        try:
+            if ctx and 'redis' in ctx:
+                await ctx['redis'].enqueue_job('intelligence_job', post_id)
+            else:
+                await intelligence_job(ctx, post_id)
+        except Exception as e:
+            logger.error(f"Failed to start analysis for post {post_id}: {e}")
+
+
+async def _collect_reviews(db, review_source, c) -> None:
+    from app.services.review_collector import ReviewCollectorService
+
+    summary = await ReviewCollectorService(db, source=review_source).collect_reviews_for_business(c.business)
+    c.review_status = summary.status
+    c.review_error = summary.error_message
+    c.reviews_discovered = summary.reviews_discovered
+    c.new_reviews = summary.new_reviews
+    db.commit()
+
+
+def _claim_run(db, run_id: str, now: datetime) -> bool:
+    """Take ownership of a run. False when another worker is already on it."""
+    from datetime import timedelta
+    from sqlalchemy import or_, update
+
+    claimed = db.execute(
+        update(ScrapeRun)
+        .where(
+            ScrapeRun.id == run_id,
+            or_(
+                ScrapeRun.status.in_(("QUEUED", "RETRYING")),
+                (ScrapeRun.status == "RUNNING") & or_(
+                    ScrapeRun.heartbeat_at.is_(None),
+                    ScrapeRun.heartbeat_at < now - timedelta(seconds=ABANDONED_AFTER_SECONDS),
+                ),
+            ),
+        )
+        .values(status="RUNNING", start_time=now, end_time=None, heartbeat_at=now, error_logs=None)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+    return claimed.rowcount == 1
+
+
+def _finish_run(db, run, competitor_runs) -> None:
+    done = [c for c in competitor_runs if c.status in ("SUCCESS", "NO_DATA")]
+    failed = [c for c in competitor_runs if c.status in ("FAILED", "ERROR")]
+    run.competitors_succeeded = len(done)
+    run.competitors_failed = len(failed)
+    if any(c.status in ("VERIFICATION_REQUIRED", "PENDING") for c in competitor_runs):
+        status = "PAUSED_MANUAL_INTERVENTION"
+    elif failed and not done:
+        status = "FAILED"
+    elif failed or any(c.posts_failed or c.review_status not in (None, "SUCCESS", "NO_DATA") for c in done):
+        status = "PARTIAL_SUCCESS"
+    else:
+        status = "SUCCESS"
+    db.flush()
+    # Only a run that is still ours gets a result, so a cancellation is never overwritten.
+    db.query(ScrapeRun).filter_by(id=run.id, status="RUNNING").update(
+        {"status": status, "end_time": datetime.now(timezone.utc)}, synchronize_session=False
+    )
+    db.commit()
+    db.refresh(run)
+
+
 async def _execute_scrape_job(ctx, run_id: str):
+    global _collecting
     logger.info(f"Starting scrape job for run {run_id}")
-
-    # Allow adapter to be mocked or retrieved from context
-    adapter = ctx.get('scraper_adapter') if ctx else None
-    if not adapter:
-        adapter = GoogleMapsAdapter()
-
+    ctx = ctx or {}
     db = SessionLocal()
+    adapter = ctx.get('scraper_adapter')
+    owns_adapter = adapter is None
+    review_source = None
     heartbeat_stop = None
     heartbeat_task = None
+    claimed = False
+    holds_browser = False
     try:
         run = db.query(ScrapeRun).filter(ScrapeRun.id == run_id).first()
         if not run:
@@ -117,142 +254,106 @@ async def _execute_scrape_job(ctx, run_id: str):
             logger.info(f"Run {run_id} is already in terminal state ({run.status}), ignoring duplicate ARQ execution.")
             return
 
-        now = datetime.now(timezone.utc)
-        run.status = "RUNNING"
-        run.start_time = now
-        run.heartbeat_at = now
-        db.commit()
+        if _collecting and run.status == "QUEUED":
+            from arq import Retry
+            # Shows that the run is waiting its turn and has not been lost.
+            run.heartbeat_at = datetime.now(timezone.utc)
+            db.commit()
+            raise Retry(defer=BROWSER_BUSY_RETRY_SECONDS)
 
-        # Start periodic background heartbeat task
+        if not _claim_run(db, run_id, datetime.now(timezone.utc)):
+            logger.info(f"Run {run_id} is being processed by another worker, ignoring duplicate job.")
+            return
+        claimed = True
+        _collecting = holds_browser = True
+        db.refresh(run)
+
         heartbeat_stop = asyncio.Event()
         heartbeat_task = asyncio.create_task(_heartbeat_worker(run_id, heartbeat_stop, interval_seconds=15))
 
-        total_competitors = len(competitor_runs)
+        if owns_adapter:
+            from app.scraper.factory import get_post_source
+            adapter = get_post_source()
+        from app.providers.reviews.factory import get_review_source
+        review_source = ctx.get('review_source') or get_review_source()
+        if adapter is None and review_source is None:
+            raise RuntimeError("Collection is turned off: POST_SOURCE and REVIEW_SOURCE are both 'none'")
+
+        total = len(competitor_runs)
         for idx, c in enumerate(competitor_runs, 1):
             if c.status in ("SUCCESS", "NO_DATA"):
-                logger.info(f"Skipping already completed competitor {idx}/{total_competitors}: {c.business.business_name if c.business else c.business_id}")
                 continue
-
-            logger.info(f"Processing competitor {idx} of {total_competitors}: {c.business.business_name if c.business else c.business_id}")
+            logger.info(f"Processing competitor {idx} of {total}: {c.business.business_name}")
             c.status = "RUNNING"
-            run.heartbeat_at = datetime.now(timezone.utc)
+            c.started_at = run.heartbeat_at = datetime.now(timezone.utc)
+            c.completed_at = c.error_message = c.reason_code = None
+            db.commit()
+            try:
+                if adapter is None:
+                    # Not NO_DATA: nobody looked, so nothing is known about posts.
+                    c.status = "SUCCESS"
+                    c.reason_code = "POSTS_OFF"
+                elif not c.business.google_maps_url:
+                    c.status = "FAILED"
+                    c.reason_code = "INVALID_LINK"
+                    c.error_message = "No Google Maps URL provided for business"
+                else:
+                    result = await _collect_posts(adapter, c.business.google_maps_url)
+                    await _save_posts(db, ctx, run, c, result)
+                if review_source is not None and c.status != "VERIFICATION_REQUIRED":
+                    await _collect_reviews(db, review_source, c)
+            except Exception as comp_err:
+                logger.exception(f"Error persisting competitor run: {comp_err}")
+                db.rollback()
+                c.status = "ERROR"
+                c.reason_code = "INTERNAL"
+                c.error_message = f"Error persisting results: {comp_err}"
+            c.completed_at = run.heartbeat_at = datetime.now(timezone.utc)
             db.commit()
 
-            # Validate target URL
-            target_url = c.business.google_maps_url
-            if not target_url:
-                c.status = "FAILED"
-                c.error_message = "No Google Maps URL provided for business"
-                db.commit()
-                continue
+            db.refresh(run, ["status"])
+            if run.status != "RUNNING":
+                logger.info(f"Run {run_id} was stopped ({run.status}) after competitor {idx} of {total}")
+                break
 
-            # Per-business execution with controlled retry and timeout
-            result = None
-            for attempt in range(MAX_RETRIES_PER_BUSINESS + 1):
-                try:
-                    result = await asyncio.wait_for(
-                        adapter.scrape(target_url),
-                        timeout=PER_BUSINESS_TIMEOUT
-                    )
-                    break
-                except asyncio.TimeoutError:
-                    logger.warning(f"Timeout ({PER_BUSINESS_TIMEOUT}s) on attempt {attempt+1} for {c.business.business_name} ({target_url})")
-                    if attempt < MAX_RETRIES_PER_BUSINESS:
-                        await asyncio.sleep(2)
-                        continue
-                    from app.scraper.schemas import ScrapeResult
-                    result = ScrapeResult(status="ERROR", error_message=f"Timeout: Exceeded {int(PER_BUSINESS_TIMEOUT)}s processing business")
-                except Exception as scrape_err:
-                    logger.warning(f"Error on attempt {attempt+1} for {c.business.business_name}: {scrape_err}")
-                    if attempt < MAX_RETRIES_PER_BUSINESS:
-                        await asyncio.sleep(2)
-                        continue
-                    from app.scraper.schemas import ScrapeResult
-                    result = ScrapeResult(status="ERROR", error_message=str(scrape_err))
+            if c.status == "VERIFICATION_REQUIRED":
+                # Google objected. Asking again for the next business would only make it worse,
+                # so the rest stay PENDING until someone resumes the run.
+                logger.warning(f"Run {run_id} paused at competitor {idx} of {total}: {c.reason_code}")
+                run.error_logs = [c.error_message]
+                break
 
-            # Isolated post-processing for this competitor
-            try:
-                c.status = result.status if result else "ERROR"
-                c.error_message = result.error_message if result else "Unknown error during scrape"
-
-                if result and result.status == "SUCCESS":
-                    c.posts_discovered = len(result.posts)
-                    c.new_posts = 0
-
-                    storage_provider = LocalStorageProvider(base_dir=settings.LOCAL_STORAGE_DIR)
-                    media_downloader = SimpleMediaDownloader()
-                    ingestion_service = IngestionService(db, storage_provider, media_downloader)
-
-                    for post_data in result.posts:
-                        try:
-                            res = await ingestion_service.ingest_post(
-                                project_id=run.project_id,
-                                business_id=c.business_id,
-                                competitor_run_id=c.id,
-                                post_data=post_data
-                            )
-                            if res.status == "NEW_POST":
-                                c.new_posts += 1
-
-                            if res.status != "FAILED":
-                                if ctx and 'redis' in ctx:
-                                    try:
-                                        await ctx['redis'].enqueue_job('intelligence_job', res.post_id)
-                                    except Exception as e:
-                                        logger.error(f"Failed to enqueue intelligence job for {res.post_id}: {e}")
-                                else:
-                                    try:
-                                        await intelligence_job(ctx, res.post_id)
-                                    except Exception as e:
-                                        logger.error(f"Failed to run intelligence job for {res.post_id}: {e}")
-                        except Exception as post_err:
-                            logger.error(f"Failed to ingest post for business {c.business_id}: {post_err}")
-
-                elif result and result.status == "NO_DATA":
-                    c.posts_discovered = 0
-
-                run.heartbeat_at = datetime.now(timezone.utc)
-                db.commit()
-            except Exception as comp_err:
-                logger.exception(f"Error persisting competitor run {c.id}: {comp_err}")
-                db.rollback()
-                try:
-                    c.status = "ERROR"
-                    c.error_message = f"Error persisting results: {comp_err}"
-                    db.commit()
-                except Exception:
-                    db.rollback()
-
-        # Determine final status and counters
-        run.competitors_succeeded = sum(1 for c in competitor_runs if c.status in ("SUCCESS", "NO_DATA"))
-        run.competitors_failed = sum(1 for c in competitor_runs if c.status in ("FAILED", "ERROR"))
-
-        final_status = "SUCCESS"
-        if any(c.status == "VERIFICATION_REQUIRED" for c in competitor_runs):
-            final_status = "PAUSED_MANUAL_INTERVENTION"
-        elif any(c.status in ("FAILED", "ERROR") for c in competitor_runs):
-            if run.competitors_succeeded > 0:
-                final_status = "PARTIAL_SUCCESS"
-            else:
-                final_status = "FAILED"
-
-        run.status = final_status
-        run.end_time = datetime.now(timezone.utc)
-        db.commit()
-        logger.info(f"Finished scrape job for run {run_id} with status {final_status}")
+        _finish_run(db, run, competitor_runs)
+        logger.info(f"Finished scrape job for run {run_id} with status {run.status}")
+    except asyncio.CancelledError:
+        # The worker is shutting down. Hand the run back so the retried job can claim it.
+        if claimed:
+            db.rollback()
+            db.query(ScrapeRunCompetitor).filter_by(scrape_run_id=run_id, status="RUNNING").update({"status": "PENDING"})
+            db.query(ScrapeRun).filter_by(id=run_id, status="RUNNING").update(
+                {"status": "QUEUED", "heartbeat_at": datetime.now(timezone.utc)}
+            )
+            db.commit()
+        raise
     except Exception as e:
+        from arq import Retry
+        if isinstance(e, Retry):
+            raise
         logger.exception(f"Error in worker job for run {run_id}: {e}")
         db.rollback()
         # Persist FAILED status to avoid stale QUEUED runs
         try:
             failed_run = db.query(ScrapeRun).filter(ScrapeRun.id == run_id).first()
-            if failed_run:
+            if failed_run and failed_run.status in ("QUEUED", "RUNNING", "RETRYING"):
                 failed_run.status = "FAILED"
+                failed_run.error_logs = [str(e)]
                 failed_run.end_time = datetime.now(timezone.utc)
                 db.commit()
         except Exception as inner_e:
             logger.error(f"Failed to persist FAILED status for run {run_id}: {inner_e}")
     finally:
+        if holds_browser:
+            _collecting = False
         if heartbeat_stop is not None:
             heartbeat_stop.set()
         if heartbeat_task is not None:
@@ -260,11 +361,12 @@ async def _execute_scrape_job(ctx, run_id: str):
                 await asyncio.wait_for(heartbeat_task, timeout=2.0)
             except Exception:
                 pass
-        if not ctx:
-            try:
-                await adapter.close()
-            except Exception as close_err:
-                logger.warning(f"Error closing scraper adapter: {close_err}")
+        for resource in (adapter if owns_adapter else None, review_source):
+            if resource is not None and hasattr(resource, "close"):
+                try:
+                    await resource.close()
+                except Exception as close_err:
+                    logger.warning(f"Error closing collection source: {close_err}")
         db.close()
 
 
@@ -323,12 +425,22 @@ async def _execute_discovery_job(ctx, run_id: str):
         from app.providers.discovery.factory import get_discovery_provider
 
         provider = get_discovery_provider()
-        service = DiscoveryService(db, provider)
-        await service.execute_discovery(run_id)
+        try:
+            await DiscoveryService(db, provider).execute_discovery(run_id)
+        finally:
+            await provider.close()
 
     except Exception as e:
         logger.exception(f"Error in discovery job for run {run_id}")
         db.rollback()
+        from app.models.discovery import DiscoveryRun
+        from app.providers.discovery.base import DiscoveryError
+        run = db.get(DiscoveryRun, run_id)
+        if run and run.status in ("QUEUED", "RUNNING"):
+            run.status = "FAILED"
+            run.error_message = str(e) if isinstance(e, DiscoveryError) else "The search could not start. Try again."
+            run.completed_at = datetime.now(timezone.utc)
+            db.commit()
     finally:
         db.close()
 
@@ -463,6 +575,14 @@ async def scheduler_tick(ctx):
             else:
                 logger.info(f"scheduled_scrape_skipped_active_run: Project {schedule.project_id}")
 
+        try:
+            recovered = ScrapeService.recover_interrupted_runs(db)
+            if recovered:
+                logger.warning(f"[SchedulerTick] Queued {recovered} interrupted scrape runs again")
+        except Exception as re:
+            db.rollback()
+            logger.error(f"[SchedulerTick] Error recovering interrupted runs: {re}")
+
         # Dispatch pending/retrying transactional outbox messages exclusively
         try:
             from app.services.outbox_service import OutboxDispatcher, cleanup_dispatched_outbox_messages
@@ -476,6 +596,13 @@ async def scheduler_tick(ctx):
             cleanup_dispatched_outbox_messages(db, older_than_days=30)
         except Exception as oe:
             logger.error(f"[SchedulerTick] Error processing outbox messages: {oe}")
+
+        try:
+            from app.services.discovery_service import DiscoveryService
+            DiscoveryService.fail_stale_runs(db)
+        except Exception as de:
+            db.rollback()
+            logger.error(f"[SchedulerTick] Error closing stale discovery runs: {de}")
 
         # Reconcile stale generation jobs safely (using separate execution vs queue wait checks)
         try:
@@ -514,11 +641,17 @@ def get_redis_settings():
     return redis_settings_from_url(settings.REDIS_URL)
 
 class WorkerSettings:
-    functions = [scrape_job, intelligence_job, discovery_job, generate_content_job, combined_intelligence_job]
+    from arq.worker import func
+    # No stored result: ARQ refuses a job ID whose result it still holds, which would make a
+    # resumed run wait an hour. Waiting for the browser counts as a try, hence the high limit.
+    functions = [
+        func(scrape_job, keep_result=0, max_tries=1000),
+        intelligence_job, discovery_job, generate_content_job, combined_intelligence_job,
+    ]
     from arq.cron import cron
     cron_jobs = [cron(scheduler_tick, minute=set(range(60)))]
     redis_settings = get_redis_settings()
     on_startup = startup
     on_shutdown = shutdown
     job_timeout = getattr(settings, "SCRAPER_JOB_TIMEOUT", 7200)  # 2 hours default job timeout (allows multi-competitor runs with 120s timeouts)
-    max_jobs = 1        # Strict single-worker concurrency to prevent OOM and browser state collisions
+    max_jobs = 5        # Browser work still runs one at a time, see _collecting

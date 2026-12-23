@@ -105,15 +105,8 @@ class PostLocator:
                 logger.debug(f"Strategy 5 (TrG26d ancestor) found {len(containers)} items")
                 return containers
 
-        # ------------------------------------------------------------------ #
-        # Strategy 6 – role="feed" structural fallback                        #
-        # ------------------------------------------------------------------ #
-        feed = soup.find("div", role="feed")
-        if feed:
-            children = feed.find_all("div", recursive=False)
-            if children:
-                logger.debug(f"Strategy 6 (role=feed children) found {len(children)} items")
-                return children
+        # There is no role="feed" fallback on purpose. Search results and reviews
+        # use the same role, so it stored other businesses as posts.
 
         # ------------------------------------------------------------------ #
         # Strategy 7 – legacy ``ODSEW-BN9H-post`` class name                 #

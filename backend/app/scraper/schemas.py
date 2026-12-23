@@ -1,12 +1,42 @@
 from pydantic import BaseModel
 from typing import Optional, List
 from datetime import datetime
+from enum import StrEnum
+
+class CollectionReason(StrEnum):
+    """Why a collection ended the way it did. Stored in reason_code."""
+
+    NO_POSTS = "NO_POSTS"  # the business page loaded and shows no posts
+    PARTIAL = "PARTIAL"
+    CAPTCHA = "CAPTCHA"
+    CONSENT_REQUIRED = "CONSENT_REQUIRED"
+    LIMITED_VIEW = "LIMITED_VIEW"
+    RATE_LIMITED = "RATE_LIMITED"
+    PAGE_UNAVAILABLE = "PAGE_UNAVAILABLE"
+    NOT_A_PLACE = "NOT_A_PLACE"
+    LAYOUT_CHANGED = "LAYOUT_CHANGED"
+    TIMEOUT = "TIMEOUT"
+    NETWORK = "NETWORK"
+    INVALID_LINK = "INVALID_LINK"
+    INTERNAL = "INTERNAL"
+
+# These affect every business, so a run stops instead of repeating the request.
+BLOCKING_REASONS = frozenset({
+    CollectionReason.CAPTCHA,
+    CollectionReason.CONSENT_REQUIRED,
+    CollectionReason.LIMITED_VIEW,
+    CollectionReason.RATE_LIMITED,
+})
+# These often succeed on a second try.
+TRANSIENT_REASONS = frozenset({CollectionReason.TIMEOUT, CollectionReason.NETWORK})
 
 class NormalizedPost(BaseModel):
     source_id: Optional[str] = None
     source_url: Optional[str] = None
     text_content: Optional[str] = None
+    text_truncated: bool = False
     published_date: Optional[datetime] = None
+    published_precision: Optional[str] = None
     cta_text: Optional[str] = None
     cta_url: Optional[str] = None
     media_urls: List[str] = []
@@ -21,8 +51,11 @@ class ExtractionFailure(BaseModel):
 class ScrapeResult(BaseModel):
     posts: List[NormalizedPost] = []
     failures: List[ExtractionFailure] = []
+    # NO_DATA is a claim that the business has no posts. Anything uncertain is ERROR.
     status: str = "SUCCESS" # SUCCESS, VERIFICATION_REQUIRED, NO_DATA, ERROR
+    reason_code: Optional[CollectionReason] = None
     error_message: Optional[str] = None
+    page_title: Optional[str] = None
 
 class ExtractedReview(BaseModel):
     source_id: Optional[str] = None
@@ -41,6 +74,9 @@ class ExtractedReview(BaseModel):
     fingerprint: Optional[str] = None
 
 class ReviewScrapeResult(BaseModel):
+    place_id: Optional[str] = None
+    average_rating: Optional[float] = None
+    total_review_count: Optional[int] = None
     reviews: List[ExtractedReview] = []
     failures: List[ExtractionFailure] = []
     status: str = "SUCCESS" # SUCCESS, VERIFICATION_REQUIRED, NO_DATA, ERROR

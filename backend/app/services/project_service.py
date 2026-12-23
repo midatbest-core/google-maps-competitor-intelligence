@@ -1,4 +1,5 @@
 from sqlalchemy.orm import Session
+from app.core.errors import InvalidInputError, NotFoundError
 from app.repositories.project_repo import ProjectRepository
 from app.repositories.business_repo import BusinessProfileRepository
 from app.schemas.project import ProjectCreate
@@ -27,14 +28,33 @@ class ProjectService:
     def _verify_project(self, project_id: str) -> Project:
         project = self.project_repo.get(project_id)
         if not project:
-            raise ValueError("Project not found")
+            raise NotFoundError("Project not found")
         if self.workspace and project.workspace_id != self.workspace.id:
-            raise ValueError("Not authorized to access this project")
+            raise NotFoundError("Not authorized to access this project")
         return project
+
+    def _verify_own_business(self, business_id: str | None) -> None:
+        """Profiles are shared, so only one this workspace already works with may be chosen."""
+        if business_id is None:
+            return
+        known = select(BusinessProfile.id).where(BusinessProfile.id == business_id)
+        if self.workspace:
+            known = known.where(
+                select(ProjectCompetitor.id)
+                .join(Project, Project.id == ProjectCompetitor.project_id)
+                .where(
+                    Project.workspace_id == self.workspace.id,
+                    ProjectCompetitor.business_id == BusinessProfile.id,
+                )
+                .exists()
+            )
+        if self.db.scalar(known) is None:
+            raise InvalidInputError("Add your business to the project before marking it as your own")
 
     def create_project(self, project_in: ProjectCreate) -> Project:
         logger.info(f"Creating project {project_in.name}")
         data = project_in.model_dump()
+        self._verify_own_business(data.get("own_business_id"))
         if self.workspace:
             data["workspace_id"] = self.workspace.id
         return self.project_repo.create(data)
@@ -42,6 +62,8 @@ class ProjectService:
     def update_project(self, project_id: str, project_in: ProjectUpdate) -> Project:
         project = self._verify_project(project_id)
         data = project_in.model_dump(exclude_unset=True)
+        if data.get("own_business_id") != project.own_business_id:
+            self._verify_own_business(data.get("own_business_id"))
         for key, value in data.items():
             setattr(project, key, value)
         self.db.commit()
@@ -106,18 +128,22 @@ class ProjectService:
 
     def get_projects(self, skip: int = 0, limit: int = 100) -> list[Project]:
         if self.workspace:
-            stmt = select(Project).where(Project.workspace_id == self.workspace.id).offset(skip).limit(limit)
+            stmt = select(Project).where(
+                Project.workspace_id == self.workspace.id
+            ).order_by(Project.created_at.desc(), Project.id).offset(skip).limit(limit)
             return list(self.db.scalars(stmt))
         return self.project_repo.get_all(skip=skip, limit=limit)
 
     def add_competitor(self, project_id: str, competitor_in: CompetitorCreate) -> ProjectCompetitor:
-        self._verify_project(project_id)
-        # Check if business already exists
-        business = self.business_repo.get_by_name(competitor_in.business_name)
-        if not business:
-            business = self.business_repo.create(competitor_in.model_dump())
+        from app.schemas.discovery import DirectCompetitorCreate
+        from app.services.discovery_service import DiscoveryService
 
-        return self.project_repo.add_competitor(project_id, business.id)
+        return DiscoveryService(self.db, workspace=self.workspace).add_direct_competitor(
+            project_id,
+            DirectCompetitorCreate(
+                business_name=competitor_in.business_name, source_url=competitor_in.google_maps_url
+            ),
+        )
 
     def get_competitors(self, project_id: str) -> list[ProjectCompetitor]:
         self._verify_project(project_id)
@@ -130,7 +156,7 @@ class ProjectService:
             (ProjectCompetitor.id == competitor_id) | (ProjectCompetitor.business_id == competitor_id)
         ).first()
         if not comp:
-            raise ValueError("Competitor not found in this project")
+            raise NotFoundError("Competitor not found in this project")
 
         business_id = comp.business_id
         bp = self.db.query(BusinessProfile).filter_by(id=business_id).first()
@@ -148,7 +174,7 @@ class ProjectService:
                 DiscoveryRun.project_id == project_id,
                 (
                     ((DiscoveryCandidate.source_identifier != None) & (DiscoveryCandidate.source_identifier == bp.canonical_source_id))
-                    | (DiscoveryCandidate.business_name.ilike(bp.business_name))
+                    | ((DiscoveryCandidate.source_url != None) & (DiscoveryCandidate.source_url == bp.google_maps_url))
                 )
             ).all()
             for cand in cands:
