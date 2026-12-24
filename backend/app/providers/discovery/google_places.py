@@ -109,7 +109,9 @@ class GooglePlacesDiscoveryProvider(DiscoveryProvider):
                 center_latitude=latitude, center_longitude=longitude, center_name=center_name
             )
             token: str | None = None
-            while True:
+            # Every page is a paid request, so another one is asked for only while too few
+            # usable businesses were found.
+            for _ in range(max(1, settings.GOOGLE_PLACES_MAX_SEARCH_PAGES)):
                 page = await self.places.search_text(
                     client,
                     {**payload, "pageToken": token} if token else payload,
@@ -123,17 +125,13 @@ class GooglePlacesDiscoveryProvider(DiscoveryProvider):
                     elif place.get("businessStatus") == "CLOSED_PERMANENTLY":
                         result.closed_skipped += 1
                     else:
-                        result.candidates.append(candidate)
+                        result.add(candidate, radius)
                 token = page.get("nextPageToken")
-                if not token:
+                if not token or len(result.candidates) >= max_results:
                     break
-                if len(result.candidates) >= max_results:
-                    result.more_available = True
-                    break
-            if len(result.candidates) > max_results:
-                result.more_available = True
-                del result.candidates[max_results:]
-            if result.unreadable and not result.candidates and not result.closed_skipped:
+            result.more_available = bool(token) or len(result.candidates) > max_results
+            del result.candidates[max_results:], result.ranks[max_results:]
+            if result.unreadable and not (result.ranked or result.closed_skipped):
                 raise DiscoveryError("Google returned results in a format that could not be read")
             return result
         except (GooglePlacesConfigurationError, GooglePlacesAPIError, GooglePlacesResolutionError) as exc:

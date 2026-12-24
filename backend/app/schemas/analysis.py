@@ -1,6 +1,8 @@
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from app.schemas.categories import CONTENT_TYPES, CTA_TYPES, OFFERS, enforced
 
 class AIAnalysisResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -8,18 +10,9 @@ class AIAnalysisResult(BaseModel):
     topic: Optional[str] = Field(default=None, description="Primary topic of the post")
     subtopic: Optional[str] = Field(default=None, description="Secondary topic or sub-theme")
     keywords: List[str] = Field(default_factory=list, description="List of relevant keywords extracted from the post")
-    content_type: Optional[str] = Field(
-        default=None, 
-        description="Type of content, e.g., promotion, product/service, announcement, event, educational, testimonial/review, seasonal, informational, community, other"
-    )
-    cta_type: Optional[str] = Field(
-        default=None, 
-        description="Type of Call To Action, e.g., Call, Visit website, Book now, Learn more, Contact us, Get directions, None"
-    )
-    offer_or_promotion: Optional[str] = Field(
-        default=None, 
-        description="Details of any offer or promotion, e.g., discount, limited time, seasonal offer, bundle, event, no offer, other"
-    )
+    content_type: Optional[Literal[CONTENT_TYPES]] = Field(default=None, description="Type of content")
+    cta_type: Optional[Literal[CTA_TYPES]] = Field(default=None, description="What the post asks the reader to do")
+    offer_or_promotion: Optional[Literal[OFFERS]] = Field(default=None, description="Kind of offer or promotion")
     sentiment: Optional[str] = Field(default=None, description="Overall sentiment of the post, e.g., positive, neutral, negative")
     summary: Optional[str] = Field(default=None, description="A short summary of the post content")
     confidence: Optional[float] = Field(
@@ -28,6 +21,11 @@ class AIAnalysisResult(BaseModel):
         le=1,
         description="Confidence score of the analysis between 0.0 and 1.0",
     )
+
+    @field_validator("content_type", "cta_type", "offer_or_promotion", mode="before")
+    @classmethod
+    def only_listed_labels(cls, value, info):
+        return enforced(info.field_name, value)
 
 class SentimentBreakdown(BaseModel):
     model_config = ConfigDict(extra="forbid")

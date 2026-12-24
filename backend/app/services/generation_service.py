@@ -20,6 +20,7 @@ from app.schemas.generation import GenerationRequest, RegenerateRequest, AIStruc
 from app.providers.ai.base import AIProvider
 from app.providers.embedding.base import EmbeddingProvider
 from app.prompts.generation_v1 import PROMPT_VERSION, IDEA_PROMPT_TEMPLATE, FULL_CONTENT_PROMPT_TEMPLATE, OPPORTUNITIES_PROMPT_TEMPLATE
+from app.schemas.categories import spellings
 from app.services.insights import describe_share, shown_gap
 from app.services.similarity_service import SimilarityService
 from app.services.analytics_service import AnalyticsService
@@ -625,6 +626,8 @@ class GenerationService:
             col = {"topic": AIAnalysis.topic, "keyword": AIAnalysis.keywords, "content_type": AIAnalysis.content_type}[context_type]
             if context_type == "keyword":
                 query = query.filter(col.isnot(None))
+            elif context_type == "content_type":
+                query = query.filter(func.lower(col).in_(spellings(context_type, filters[context_type])))
             else:
                 query = query.filter(col == filters[context_type])
         if not context_type:

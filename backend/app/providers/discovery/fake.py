@@ -31,12 +31,12 @@ class FakeDiscoveryProvider(DiscoveryProvider):
     async def discover(self, query: str = None, location: str = None, latitude: float = None, longitude: float = None, radius: float = None, category: str = None, max_results: int = 20) -> DiscoveryResult:
         if self.should_fail:
             raise DiscoveryError("Fake discovery provider failure")
-        return DiscoveryResult(
-            candidates=self.candidates[:max_results],
-            center_latitude=latitude,
-            center_longitude=longitude,
-            more_available=len(self.candidates) > max_results,
-        )
+        result = DiscoveryResult(center_latitude=latitude, center_longitude=longitude)
+        for candidate in self.candidates:
+            result.add(candidate, radius)
+        result.more_available = len(result.candidates) > max_results
+        del result.candidates[max_results:], result.ranks[max_results:]
+        return result
         
     async def close(self):
         pass

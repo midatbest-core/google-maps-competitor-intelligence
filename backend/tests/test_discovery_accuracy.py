@@ -16,6 +16,7 @@ from app.models.project import Project
 from app.providers.discovery.base import DiscoveryError
 from app.providers.discovery.factory import get_discovery_provider
 from app.providers.discovery.google_places import GooglePlacesDiscoveryProvider
+from app.core.config import settings
 from app.providers.places import google as places_module
 from app.schemas.discovery import DirectCompetitorCreate, DiscoveryRunCreate
 from app.services.discovery_service import DiscoveryService
@@ -108,6 +109,55 @@ async def test_paging_follows_the_requested_limit(db):
     run, _, _ = await search(db, google, max_results=20)
     assert run.total_candidates == 20 and run.more_available
     assert len(google.searches) == 1  # no extra billed request
+
+
+def mixed_pages(count, usable_per_page):
+    """Pages of twenty of which only some lie inside the circle."""
+    return [
+        {
+            "places": [
+                make_place(page * 20 + i, lat=PUNE[0] + (0 if i % 20 < usable_per_page else 0.2))
+                for i in range(20)
+            ],
+            "nextPageToken": f"t{page}",
+        }
+        for page in range(count)
+    ]
+
+
+@pytest.mark.asyncio
+async def test_another_page_is_asked_for_only_while_too_few_businesses_fit(db):
+    google = Google(*mixed_pages(3, 8))
+    run, project, service = await search(db, google, radius=5, max_results=20)
+    assert (run.total_candidates, run.outside_radius, run.more_available) == (20, 36, True)
+    assert len(google.searches) == 3
+    # The order Google gave still counts, so the first result stays the best match.
+    assert service.get_candidates(project.id)[0].business_name == "Cafe 0"
+
+    google = Google(*mixed_pages(3, 10))
+    run, _, _ = await search(db, google, radius=5, max_results=20)
+    assert (run.total_candidates, len(google.searches), run.more_available) == (20, 2, True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cap, calls, found", [(3, 3, 6), (2, 2, 4), (1, 1, 2)])
+async def test_paging_stops_at_the_configured_number_of_pages(db, monkeypatch, cap, calls, found):
+    monkeypatch.setattr(settings, "GOOGLE_PLACES_MAX_SEARCH_PAGES", cap)
+    google = Google(*mixed_pages(5, 2))
+    run, _, _ = await search(db, google, radius=5, max_results=20)
+    assert (len(google.searches), run.total_candidates, run.more_available) == (calls, found, True)
+
+
+@pytest.mark.asyncio
+async def test_a_twin_on_a_later_page_wins_and_unplaced_listings_stay(db):
+    first = make_place(1, displayName={"text": "Blue Tokai"}, userRatingCount=3)
+    unplaced = make_place(2)
+    del unplaced["location"]
+    twin = make_place(3, displayName={"text": "blue tokai"}, userRatingCount=900)
+    google = Google({"places": [first, unplaced], "nextPageToken": "t"}, {"places": [twin]})
+    run, project, service = await search(db, google, radius=5)
+    assert (run.total_candidates, run.duplicates_skipped, run.more_available) == (2, 1, False)
+    assert {c.source_identifier for c in service.get_candidates(project.id)} == {"ChIJplace00003", "ChIJplace00002"}
 
 
 @pytest.mark.asyncio

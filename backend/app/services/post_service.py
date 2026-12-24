@@ -11,6 +11,7 @@ from app.models.profile import BusinessProfile
 from app.models.analysis import AIAnalysis, PostEmbedding
 from app.models.auth import Workspace
 from app.repositories.analysis_repo import latest_analysis
+from app.schemas.categories import spellings
 
 def newest_analysis(post: Post) -> Optional[AIAnalysis]:
     return max(post.ai_analyses, key=lambda a: (a.analyzed_at, a.id), default=None)
@@ -82,7 +83,7 @@ class PostService:
             query = query.filter(AIAnalysis.topic == topic)
             
         if content_type:
-            query = query.filter(AIAnalysis.content_type == content_type)
+            query = query.filter(func.lower(AIAnalysis.content_type).in_(spellings("content_type", content_type)))
 
         # Count total
         total = query.with_entities(func.count(distinct(Post.id))).scalar()

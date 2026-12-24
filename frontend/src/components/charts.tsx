@@ -56,7 +56,7 @@ export function ActivityChart({ analytics }: { analytics: Analytics }) {
           <tbody>
             {businesses.map(b => (
               <tr key={b.business_id}>
-                <th scope="row">{b.business_name}{b.is_own && <span className="tag">You</span>}{b.partial && <small>Only some posts seen</small>}</th>
+                <th scope="row">{b.business_name}{b.is_own && <span className="tag">You</span>}{b.partial && <small>{b.count ? 'Only some posts seen' : 'Could not be checked'}</small>}</th>
                 <td>
                   <div className="columns" style={{ maxWidth: periods.length * 28 }} role="img" aria-label={`${plural(b.count, 'post')} in this period`}>
                     {periods.map(p => {

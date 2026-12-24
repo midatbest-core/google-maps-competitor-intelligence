@@ -21,6 +21,7 @@ from app.models.post import Post
 from app.models.profile import BusinessProfile
 from app.models.project import Project
 from app.models.scrape import COLLECTED_STATUSES, ScrapeRun, ScrapeRunCompetitor
+from app.schemas.categories import as_read
 from app.services.business_matching import normalize_text
 
 SYNTHETIC_PROVIDERS = ("fake", "fake_provider")
@@ -60,6 +61,20 @@ def aware(value: Optional[datetime]) -> Optional[datetime]:
 
 
 @dataclass
+class AnalysisFacts:
+    """What comparisons use of an analysis, in the current spelling of the categories."""
+    topic: Optional[str]
+    keywords: Optional[list]
+    content_type: Optional[str]
+    cta_type: Optional[str]
+    offer_or_promotion: Optional[str]
+
+    def __post_init__(self):
+        for name in ("content_type", "cta_type", "offer_or_promotion"):
+            setattr(self, name, as_read(name, getattr(self, name)))
+
+
+@dataclass
 class PostRecord:
     id: str
     business_id: str
@@ -68,7 +83,7 @@ class PostRecord:
     precision: Optional[str]
     collected: Optional[datetime]
     url: Optional[str]
-    analysis: Optional[AIAnalysis]
+    analysis: Optional[AnalysisFacts]
 
 
 @dataclass
@@ -113,21 +128,22 @@ def load_project_data(db: Session, project: Project, days: Optional[int] = None)
     ids = competitor_ids + ([project.own_business_id] if project.own_business_id else [])
     names = dict(db.query(BusinessProfile.id, BusinessProfile.business_name).filter(BusinessProfile.id.in_(ids)).all())
 
-    rows = db.query(Post).filter(Post.business_id.in_(ids)).all()
-    analyses = best_analyses(db, [p.id for p in rows])
-    since = datetime.now(timezone.utc) - timedelta(days=days) if days else None
-    posts, undated = [], 0
-    for row in rows:
-        published = aware(row.published_date)
-        if since and published is None:
-            undated += 1
-            continue
-        if since and published < since:
-            continue
-        posts.append(PostRecord(
-            row.id, row.business_id, row.text_content or "", published, row.published_precision,
+    wanted, undated = [Post.business_id.in_(ids)], 0
+    if days:
+        undated = db.query(func.count(Post.id)).filter(*wanted, Post.published_date.is_(None)).scalar()
+        wanted.append(Post.published_date >= datetime.now(timezone.utc) - timedelta(days=days))
+    analyses = best_analyses(db, wanted)
+    # Only the columns in use: whole rows with the raw AI answers take ten times as long.
+    posts = [
+        PostRecord(
+            row.id, row.business_id, row.text_content or "", aware(row.published_date), row.published_precision,
             aware(row.scraped_date), row.source_url, analyses.get(row.id),
-        ))
+        )
+        for row in db.query(
+            Post.id, Post.business_id, Post.text_content, Post.published_date, Post.published_precision,
+            Post.scraped_date, Post.source_url,
+        ).filter(*wanted)
+    ]
     oldest = datetime.min.replace(tzinfo=timezone.utc)
     posts.sort(key=lambda p: (p.published or oldest, p.id), reverse=True)
     limited, unchecked = _limited_businesses(db, project.id, ids)
@@ -165,15 +181,21 @@ def _limited_businesses(db: Session, project_id: str, business_ids: list[str]) -
     return {b for b, _ in rows}, {b for b, status in rows if status == "NOT_CHECKED"}
 
 
-def best_analyses(db: Session, post_ids: list[str]) -> dict[str, AIAnalysis]:
-    """One analysis per post: the newest. Changing model must not count a post twice."""
-    if not post_ids:
-        return {}
-    query = db.query(AIAnalysis).filter(AIAnalysis.post_id.in_(post_ids))
+def best_analyses(db: Session, wanted: list) -> dict[str, AnalysisFacts]:
+    """One analysis per wanted post: the newest. Changing model must not count a post twice."""
+    query = (
+        db.query(
+            AIAnalysis.post_id, AIAnalysis.topic, AIAnalysis.keywords, AIAnalysis.content_type,
+            AIAnalysis.cta_type, AIAnalysis.offer_or_promotion,
+        )
+        .join(Post, Post.id == AIAnalysis.post_id)
+        .filter(*wanted)
+    )
     if settings.AI_PROVIDER not in SYNTHETIC_PROVIDERS and settings.APP_ENV != "test":
         query = query.filter(AIAnalysis.provider.notin_(SYNTHETIC_PROVIDERS))
     # Later rows replace earlier ones, so the newest wins.
-    return {a.post_id: a for a in query.order_by(AIAnalysis.analyzed_at, AIAnalysis.id)}
+    newest = {post_id: facts for post_id, *facts in query.order_by(AIAnalysis.analyzed_at, AIAnalysis.id)}
+    return {post_id: AnalysisFacts(*facts) for post_id, facts in newest.items()}
 
 
 # --- what a post is about -------------------------------------------------

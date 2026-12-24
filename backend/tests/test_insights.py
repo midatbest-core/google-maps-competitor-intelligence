@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
+from sqlalchemy import event
 
 from app.core.errors import ConflictError
 from app.models import AIAnalysis, BusinessProfile, Post, Project, ProjectCompetitor, Review
@@ -168,6 +169,31 @@ def test_the_matrix_shows_shares_and_leaves_unknown_empty(db):
     matrix = m.summary()["matrix"]
     assert matrix["topics"] == ["Brunch", "Coffee"]
     assert [r["shares"] for r in matrix["rows"]] == [[100.0, 0.0], [75.0, 25.0], [None, None]]
+
+
+def test_different_spellings_of_an_offer_are_one_offer(db):
+    m = Market(db)
+    m.post(m.rivals[0], "Coffee", times=3, offer_or_promotion="20% off")
+    m.post(m.rivals[1], "Coffee", times=3, offer_or_promotion="discount")
+    [offer] = m.summary()["offers"]
+    assert (offer["label"], offer["competitor_count"], offer["competitor_frequency"]) == ("discount", 2, 6)
+
+
+def test_loading_reads_neither_raw_answers_nor_posts_outside_the_window(db):
+    m = Market(db, competitors=1)
+    m.post(m.rivals[0], "Coffee", days_ago=5)
+    m.post(m.rivals[0], "Coffee", days_ago=200)
+    m.post(m.rivals[0], "Coffee", days_ago=None)
+    statements = []
+    listen = lambda conn, cursor, statement, *rest: statements.append(statement)
+    event.listen(db.get_bind(), "before_cursor_execute", listen)
+    try:
+        data = insights.load_project_data(db, m.project, days=90)
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", listen)
+    assert (len(data.posts), data.undated_left_out) == (1, 1)
+    assert data.posts[0].analysis.topic == "Coffee"
+    assert "raw_analysis" not in " ".join(statements)
 
 
 # --- partial data ----------------------------------------------------------

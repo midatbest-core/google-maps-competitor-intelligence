@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, contains_eager
 
 from app.core.errors import ConflictError, DomainError, NotFoundError
-from app.core.geo import haversine_km as haversine_distance
+from app.core.geo import haversine_km as haversine_distance  # noqa: F401  (imported from here by others)
 from app.core.maps_urls import cid_from_url
 from app.models.auth import Workspace
 from app.models.competitor import ProjectCompetitor
@@ -23,7 +23,6 @@ from app.schemas.discovery import (
 from app.services.business_matching import (
     DETAIL_FIELDS,
     find_business,
-    is_duplicate_listing,
     normalize_text,
     resolve_business,
 )
@@ -167,31 +166,12 @@ class DiscoveryService:
         run.latitude, run.longitude = result.center_latitude, result.center_longitude
         run.closed_skipped = result.closed_skipped
         run.more_available = result.more_available
-        run.total_candidates = run.duplicates_skipped = run.outside_radius = 0
-
-        accepted: list[tuple[DiscoveryCandidateSchema, float]] = []
-        for rank, found in enumerate(result.candidates):
-            distance = self._distance(run, found)
-            if distance is not None and run.radius and distance > run.radius:
-                run.outside_radius += 1
-                continue
-            twin = next(
-                (
-                    i
-                    for i, (other, _) in enumerate(accepted)
-                    if other.source_identifier == found.source_identifier
-                    or is_duplicate_listing(other, found)
-                ),
-                None,
-            )
-            if twin is not None:
-                run.duplicates_skipped += 1
-                other, score = accepted[twin]
-                # Keep the listing customers actually use.
-                if (found.review_count or 0) > (other.review_count or 0):
-                    accepted[twin] = (found, score)
-                continue
-            accepted.append((found, self._score(rank, len(result.candidates), distance, run.radius)))
+        run.duplicates_skipped, run.outside_radius = result.duplicates_skipped, result.outside_radius
+        run.total_candidates = 0
+        accepted = [
+            (found, self._score(rank, result.ranked, result.distance_to(found), run.radius))
+            for found, rank in zip(result.candidates, result.ranks, strict=True)
+        ]
 
         known = {
             c.source_identifier: c
@@ -234,12 +214,6 @@ class DiscoveryService:
         if cid:
             return f"cid:{cid}"
         return f"{normalize_text(found.business_name)}::{normalize_text(found.address)}"[:255]
-
-    @staticmethod
-    def _distance(run: DiscoveryRun, found: DiscoveryCandidateSchema) -> Optional[float]:
-        if None in (run.latitude, run.longitude, found.latitude, found.longitude):
-            return None
-        return haversine_distance(run.latitude, run.longitude, found.latitude, found.longitude)
 
     @staticmethod
     def _score(rank: int, total: int, distance: Optional[float], radius: Optional[int]) -> float:
