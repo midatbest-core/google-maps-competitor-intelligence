@@ -57,6 +57,8 @@ def raise_for_gemini_status(response: httpx.Response, model_name: str) -> None:
     raise GeminiAPIError(
         f"Gemini API rejected the request (HTTP {response.status_code})"
     )
+# A report reads up to 240 posts and reviews and writes several pages.
+REPORT_TIMEOUT_SECONDS = 90.0
 
 
 class GeminiProvider(AIProvider):
@@ -120,16 +122,19 @@ class GeminiProvider(AIProvider):
         return await self._generate_structured(
             prompt,
             CombinedIntelligenceOutput,
+            timeout_seconds=max(self.timeout_seconds, REPORT_TIMEOUT_SECONDS),
         )
 
     async def _generate_structured(
         self,
         prompt: str,
         schema: type[_SchemaType],
+        timeout_seconds: float | None = None,
     ) -> tuple[_SchemaType, dict]:
         raw_text, raw_response = await self._request(
             prompt,
             response_schema=schema.model_json_schema(),
+            timeout_seconds=timeout_seconds or self.timeout_seconds,
         )
         try:
             parsed = schema.model_validate_json(raw_text)
@@ -143,6 +148,7 @@ class GeminiProvider(AIProvider):
         self,
         prompt: str,
         response_schema: dict[str, Any],
+        timeout_seconds: float,
     ) -> tuple[str, dict]:
         if not self.api_key:
             raise GeminiConfigurationError("GEMINI_API_KEY is not configured")
@@ -157,9 +163,7 @@ class GeminiProvider(AIProvider):
                 "responseJsonSchema": response_schema,
             },
         }
-        client = self._http_client or httpx.AsyncClient(
-            timeout=httpx.Timeout(self.timeout_seconds)
-        )
+        client = self._http_client or httpx.AsyncClient()
         owns_client = self._http_client is None
 
         try:
@@ -175,6 +179,7 @@ class GeminiProvider(AIProvider):
                             "Content-Type": "application/json",
                         },
                         json=payload,
+                        timeout=timeout_seconds,
                     )
                 except httpx.TimeoutException as exc:
                     # Not repeated: the caller has already waited the full timeout.

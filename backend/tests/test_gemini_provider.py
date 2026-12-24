@@ -208,6 +208,22 @@ async def test_timeout_is_reported_as_safe_provider_error():
 
 
 @pytest.mark.asyncio
+async def test_a_report_gets_more_time_than_a_single_post():
+    waits = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        waits.append(request.extensions["timeout"]["read"])
+        return httpx.Response(400, json={})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = GeminiProvider("test-key", http_client=client)
+        for call in (provider.generate_content, provider.generate_combined_intelligence):
+            with pytest.raises(GeminiAPIError):
+                await call("Write")
+    assert waits == [30.0, 90.0]
+
+
+@pytest.mark.asyncio
 async def test_malformed_or_schema_invalid_responses_are_rejected():
     responses = [
         httpx.Response(200, json={"candidates": []}),

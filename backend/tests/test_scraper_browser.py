@@ -4,11 +4,13 @@ import os
 
 import pytest
 import pytest_asyncio
+from bs4 import BeautifulSoup
 from playwright.async_api import async_playwright
 
 from app.core.config import settings
 from app.scraper.google_maps.adapter import GoogleMapsAdapter
 from app.scraper.google_maps.browser import BrowserManager
+from app.scraper.google_maps.locator import PostLocator
 from app.scraper.schemas import CollectionReason
 
 URL = "https://maps.google.com/?cid=42"
@@ -194,6 +196,46 @@ async def test_only_a_visibly_shortened_post_counts_as_cut(text, extra):
 async def test_an_error_page_is_not_mistaken_for_the_limited_view():
     result, _ = await collect(html=limited(), status=503)
     assert (result.status, result.reason_code) == ("ERROR", CollectionReason.PAGE_UNAVAILABLE)
+
+
+def endless(posts_first: bool) -> str:
+    """Eighty posts, ten more at each scroll to the end of the panel. Every post has two markers."""
+    return f"""<body>{CATEGORY_CHIPS}<div role="main"><h1>Bean There</h1>
+      <div id="f" style="height:500px;overflow-y:auto"><div style="height:1500px">overview</div></div></div><script>
+      let n = 0;
+      const more = () => {{ for (let i = 0; i < 10 && n < 80; i++, n++) {{
+        const d = document.createElement("div");
+        d.className = "localPostExpanded"; d.style.height = "150px"; d.dataset.sharingUrl = "https://x/?lpsid=P" + n;
+        d.innerHTML = '<div class="TrG26d">Post number ' + n + ' with enough words</div>';
+        f.append(d);
+      }} }};
+      {"more();" if posts_first else ""}
+      f.addEventListener("scroll", () => {{ if (f.scrollTop + f.clientHeight > f.scrollHeight - 20) setTimeout(more, 100) }});
+      </script></body>"""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("posts_first", [True, False])
+async def test_scrolling_counts_posts_and_not_their_markers(posts_first, monkeypatch):
+    monkeypatch.setattr(settings, "SCRAPER_MAX_POSTS", 50)
+    result, _ = await collect(html=endless(posts_first))
+    assert (result.status, len(result.posts)) == ("SUCCESS", 50)
+
+
+@pytest.mark.asyncio
+async def test_images_are_not_requested_but_their_addresses_are_read():
+    manager = BrowserManager()
+    try:
+        page = await manager.new_page()
+        failed = []
+        page.on("requestfailed", lambda request: failed.append(request.url))
+        await page.set_content(place("From the owner" + owner_post(LATEST).replace('<div style="', '<div style="height: 9px; ')))
+        await page.wait_for_timeout(300)
+        assert failed == ["https://lh3.googleusercontent.com/roast=h400"]
+        [post] = GoogleMapsAdapter._read_posts(PostLocator.locate(BeautifulSoup(await page.content(), "html.parser"))).posts
+        assert post.media_urls == failed
+    finally:
+        await manager.stop()
 
 
 @pytest.mark.asyncio

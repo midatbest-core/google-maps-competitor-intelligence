@@ -8,6 +8,13 @@ logger = logging.getLogger(__name__)
 class PostLocator:
     @staticmethod
     def locate(soup: BeautifulSoup) -> List[BeautifulSoup]:
+        """The containers of all posts, without parts of a post that carry the same marker."""
+        found = PostLocator._locate(soup)
+        markers = {id(item) for item in found}
+        return [item for item in found if not any(id(parent) in markers for parent in item.parents)]
+
+    @staticmethod
+    def _locate(soup: BeautifulSoup) -> List[BeautifulSoup]:
         """
         Locates update/post containers within the parsed HTML.
 

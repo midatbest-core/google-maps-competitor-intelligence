@@ -27,7 +27,6 @@ from app.services.insights import ProjectData
 logger = logging.getLogger(__name__)
 
 MAX_POSTS, MAX_REVIEWS = 120, 120
-MAX_PER_BUSINESS = 8
 EXCERPT_LENGTH = 280
 
 
@@ -134,10 +133,16 @@ class CombinedIntelligenceService:
     # --- input ------------------------------------------------------------
 
     def _build_prompt(self, data: ProjectData, reviews: List[Review], evidence: Evidence) -> str:
-        """Every business gets the same room, so a busy one cannot crowd out the rest."""
-        per_business = max(1, min(MAX_PER_BUSINESS, MAX_POSTS // max(1, len(data.names))))
+        """Every business gets the same room, so a busy one cannot crowd out the rest.
+
+        What a quiet business leaves unused goes to the others.
+        """
+        business_ids = data.competitor_ids + ([data.own_id] if data.own_id else [])
+        post_room = fair_split({b: len(data.by_business.get(b, [])) for b in business_ids}, MAX_POSTS)
+        written = Counter(r.business_id for r in reviews)
+        review_room = fair_split({b: written[b] for b in business_ids}, MAX_REVIEWS)
         lines = []
-        for business_id in data.competitor_ids + ([data.own_id] if data.own_id else []):
+        for business_id in business_ids:
             name = data.names.get(business_id, "Unknown")
             role = "OUR BUSINESS" if business_id == data.own_id else "COMPETITOR"
             posts = data.by_business.get(business_id, [])
@@ -148,7 +153,7 @@ class CombinedIntelligenceService:
             elif business_id in data.incomplete:
                 known += "; only some of its posts could be seen, so say nothing about how often it posts"
             lines.append(f"\n## {role}: {_one_line(name)} ({known})")
-            for post in posts[:per_business]:
+            for post in posts[:post_room[business_id]]:
                 facts = post.analysis
                 ref = evidence.add(
                     "P", source_type="post", source_id=post.id, business_id=business_id, business_name=name,
@@ -159,7 +164,7 @@ class CombinedIntelligenceService:
                     ref, name, date=evidence.items[ref]["date"], text=evidence.items[ref]["quote_or_summary"],
                     topic=facts and facts.topic, offer=facts and facts.offer_or_promotion,
                 ))
-            for review in _varied(theirs, per_business):
+            for review in _varied(theirs, review_room[business_id]):
                 ref = evidence.add(
                     "R", source_type="review", source_id=review.id, business_id=business_id, business_name=name,
                     quote_or_summary=_one_line(review.text)[:EXCERPT_LENGTH], url=None, rating=review.rating,
@@ -259,6 +264,18 @@ def _one_line(text: Optional[str]) -> str:
 def _line(ref: str, business: str, **facts) -> str:
     known = {k: v for k, v in facts.items() if v not in (None, "")}
     return f"[{ref}] {json.dumps({'business': business, **known}, ensure_ascii=False, default=str)}"
+
+
+def fair_split(wanted: dict[str, int], room: int) -> dict[str, int]:
+    """Divide the room equally, and pass on what somebody does not need."""
+    given = dict.fromkeys(wanted, 0)
+    while room > 0 and (hungry := [k for k in wanted if given[k] < wanted[k]]):
+        share = max(1, room // len(hungry))
+        for key in hungry[:room]:
+            more = min(share, wanted[key] - given[key])
+            given[key] += more
+            room -= more
+    return given
 
 
 def _varied(reviews: List[Review], limit: int) -> List[Review]:

@@ -17,7 +17,7 @@ from app.schemas.analysis import CombinedIntelligenceOutput
 from app.services import insights
 from app.services.analytics_service import AnalyticsService
 from app.services.claims import shingle_similarity, unsupported_claims
-from app.services.combined_intelligence_service import CombinedIntelligenceService
+from app.services.combined_intelligence_service import CombinedIntelligenceService, fair_split
 
 NOW = datetime.now(timezone.utc)
 
@@ -352,7 +352,31 @@ async def test_a_report_needs_data_and_counts_only_what_was_read(db):
     m.post(m.rivals[0], "T", times=20)
     ai = ScriptedAI()
     report = await CombinedIntelligenceService(db, ai).generate_report(m.project.id)
-    assert report.posts_analyzed == 8 == ai.prompt.count('"text"')
+    assert report.posts_analyzed == 20 == ai.prompt.count('"text"')
+
+
+@pytest.mark.asyncio
+async def test_a_report_shares_its_room_fairly_and_leaves_none_unused(db):
+    m = Market(db, competitors=4)
+    for rival, amount in zip(m.rivals, (100, 100, 100, 5)):
+        m.post(rival, "T", times=amount)
+    m.post(m.own, "T", times=60)
+    ai = ScriptedAI()
+    report = await CombinedIntelligenceService(db, ai).generate_report(m.project.id)
+    shown = {b.business_name: ai.prompt.count(f'"business": "{b.business_name}"') for b in (*m.rivals, m.own)}
+    assert report.posts_analyzed == 120 == sum(shown.values())
+    assert shown["Rival 4"] == 5 and all(28 <= n <= 30 for name, n in shown.items() if name != "Rival 4")
+
+
+@pytest.mark.parametrize("wanted, room, given", [
+    ({"a": 50, "b": 50, "c": 50, "d": 50}, 120, [30, 30, 30, 30]),
+    ({"a": 1, "b": 200}, 120, [1, 119]),
+    ({"a": 9, "b": 9, "c": 9}, 2, [1, 1, 0]),
+    ({"a": 3, "b": 0}, 120, [3, 0]),
+    ({}, 120, []),
+])
+def test_fair_split(wanted, room, given):
+    assert list(fair_split(wanted, room).values()) == given
 
 
 @pytest.mark.asyncio

@@ -31,6 +31,10 @@ SETTLED_SELECTOR = (
 _UPDATES_NAME = re.compile(r"^(updates|posts)\b", re.I)
 _LOCAL_POSTS_NAME = re.compile(r"(see|view)( all)? (local )?(posts|updates)", re.I)
 
+_COUNT_JS = """
+(selector) => [...document.querySelectorAll(selector)].filter(e => !e.parentElement?.closest(selector)).length
+"""
+
 _SCROLL_JS = """
 (selector) => {
   const posts = document.querySelectorAll(selector);
@@ -67,7 +71,8 @@ class ProfileNavigator:
         return status
 
     async def post_count(self) -> int:
-        return await self.page.locator(POST_SELECTOR).count()
+        """Posts on the page. One post can carry several markers, inside one another."""
+        return await self.page.evaluate(_COUNT_JS, POST_SELECTOR)
 
     async def open_updates(self) -> bool:
         """Open the full list of posts. Returns False when the page offers none."""
