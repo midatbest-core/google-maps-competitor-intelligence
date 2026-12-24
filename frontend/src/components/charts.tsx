@@ -24,14 +24,14 @@ export function ShareBars({ items, onEvidence, action }: {
               {item.competitor_count} of {plural(item.competitors_compared, 'competitor')} · {CONFIDENCE[item.confidence]}
             </span>
           </div>
-          <div className="share-bars" title={`Competitors: ${plural(item.competitor_frequency, 'post')}. You: ${plural(item.project_frequency, 'post')}.`}>
+          {item.share_reliable ? <div className="share-bars" title={`Competitors: ${plural(item.competitor_frequency, 'post')}. You: ${plural(item.project_frequency, 'post')}.`}>
             <div><i className="rival" style={{ width: `${item.competitor_share}%` }} /><b>{Math.round(item.competitor_share)}%</b></div>
             <div>
               {item.own_share === null
                 ? <em>None of your posts are analysed</em>
                 : <><i className="own" style={{ width: `${item.own_share}%` }} /><b>{Math.round(item.own_share)}%</b></>}
             </div>
-          </div>
+          </div> : <p className="share-counts">{plural(item.competitor_frequency, 'competitor post')}, {item.own_share === null ? 'none of yours analysed' : `${item.project_frequency} of yours`}</p>}
           <div className="row no-print">
             <button className="btn small" onClick={() => onEvidence(item.label, item.evidence_post_ids)}>See posts</button>
             {action?.(item.label)}
@@ -56,7 +56,7 @@ export function ActivityChart({ analytics }: { analytics: Analytics }) {
           <tbody>
             {businesses.map(b => (
               <tr key={b.business_id}>
-                <th scope="row">{b.business_name}{b.is_own && <span className="tag">You</span>}</th>
+                <th scope="row">{b.business_name}{b.is_own && <span className="tag">You</span>}{b.partial && <small>Only some posts seen</small>}</th>
                 <td>
                   <div className="columns" style={{ maxWidth: periods.length * 28 }} role="img" aria-label={`${plural(b.count, 'post')} in this period`}>
                     {periods.map(p => {
@@ -92,7 +92,9 @@ export function TopicMatrix({ matrix }: { matrix: Analytics['matrix'] }) {
           {matrix.rows.map(row => (
             <tr key={row.business_id}>
               <th scope="row">{row.business_name}{row.is_own && <span className="tag">You</span>}</th>
-              {row.shares.map((share, i) => (
+              {row.shares.map((share, i) => !matrix.share_reliable ? (
+                <td key={matrix.topics[i]}>{share === null ? '–' : `${row.counts[i]} of ${row.analyzed}`}</td>
+              ) : (
                 <td key={matrix.topics[i]} style={share ? { background: `color-mix(in oklab, var(--heat) ${12 + share * 0.6}%, transparent)` } : undefined}>
                   {share === null ? '–' : `${Math.round(share)}%`}
                 </td>

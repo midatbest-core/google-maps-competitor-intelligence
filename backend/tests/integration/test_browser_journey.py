@@ -40,7 +40,7 @@ class Maps(ScriptedPosts):
 
     async def scrape(self, url):
         result = await super().scrape(url)
-        if result.status != "SUCCESS":
+        if result.status != "SUCCESS" or result.reason_code:
             return result
         cid = int(url.split("cid=")[1])
         topics, amount = TOPICS[cid], {1001: 6, 1002: 16, 1003: 3}[cid]
@@ -344,6 +344,41 @@ async def go_overview_and_delete(page):
     await button(page, "Delete project")
     await button(page.get_by_role("dialog"), "Delete project")
     await expect(page.get_by_text("No projects yet")).to_be_visible()
+
+
+async def test_partial_data_is_labelled(page, outside):
+    shown = []
+
+    async def image(route):
+        shown.append(route.request.url)
+        await route.fulfill(content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg"/>')
+
+    # Images are not stored, so the page shows them from Google's own address.
+    await page.route("https://lh3.googleusercontent.com/**", image)
+    await project_with_competitors(page)
+    await go(page, "Collection")
+    await button(page, "Collect posts now")
+    await expect(page.get_by_text("Waiting to start").first).to_be_visible()
+    await run_worker(Maps(c1002="glimpse", c1003="limited"))
+    await expect(page.get_by_text("Finished with gaps").first).to_be_visible(timeout=10_000)
+    await expect(page.get_by_role("row", name="Cafe 2")).to_contain_text("Latest visible post only")
+    row = page.get_by_role("row", name="Cafe 3")
+    await expect(row).to_contain_text("Could not check")
+    await expect(row.locator("td").nth(1)).to_have_text("–")
+    await picture(page, "partial-collection")
+
+    await go(page, "Compare")
+    await expect(page.get_by_role("listitem").filter(has_text="Birthday cakes")).to_contain_text("2 competitor posts, none of yours analysed")
+    await expect(page.get_by_text("so numbers of posts are shown instead of percentages")).to_be_visible()
+    await expect(page.locator("main")).not_to_contain_text("%")
+    await expect(page.get_by_text("Only some posts seen").first).to_be_visible()
+    await picture(page, "partial-compare")
+    async with page.expect_download() as download:
+        await button(page, "CSV")
+    text = Path(await (await download.value).path()).read_text(encoding="utf-8")
+    assert '"Birthday cakes","1","2","","",""' in text
+    await check_small_screen(page)
+    assert shown
 
 
 async def test_failures_are_explained(page, outside):

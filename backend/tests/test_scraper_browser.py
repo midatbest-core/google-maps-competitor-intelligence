@@ -40,6 +40,36 @@ FULL_LIST = place(
     UPDATES_TAB,
 )
 
+CATEGORY_CHIPS = '<div><div class="qnjtIb waIsr">Restaurants</div><div class="qnjtIb waIsr">Hotels</div></div>'
+
+
+def limited(owner_post: str = "") -> str:
+    """The page Google shows without signing in: a scrolling panel that ends in a notice.
+
+    The post appears only after the panel was scrolled, as on a slow connection.
+    """
+    section = f"<div>From the owner</div>{owner_post}" if owner_post else ""
+    return (
+        f'<html><head><meta charset="utf-8"></head><body>{CATEGORY_CHIPS}<div role="main"><h1>Bean There</h1>'
+        '<button role="tab" onclick="document.title=\'opened\'">Overview</button>'
+        '<div id="panel" style="height:300px;overflow-y:auto"><div style="height:900px">Coffee shop</div><div id="owner"></div>'
+        "<p>You're seeing a limited view of Google Maps. <button>See more</button></p></div></div>"
+        f"<script>panel.addEventListener('scroll',()=>setTimeout(()=>{{owner.innerHTML={section!r}}},300),{{once:true}})</script>"
+        "</body></html>"
+    )
+
+
+def owner_post(text: str, extra: str = "") -> str:
+    return (
+        '<div class="SBD2Rc waIsr" role="button"><div class="jQnbnc"><div class="HYLSGb">'
+        f'<div class="VpMB0">{text}</div>{extra}</div><div class="lqMB">2 days ago</div>'
+        '<div class="dsrqad"><a href="https://bean.example/roast">Learn more</a></div></div>'
+        '<span><div style="background-image: url(https://lh3.googleusercontent.com/roast=h400);"></div></span></div>'
+    )
+
+
+LATEST = "Our autumn roast is back, and it is on the shelf from today until the end of the month."
+
 PAGES = {
     "no_posts": place("<p>Coffee shop</p>", '<button role="tab">Overview</button><button role="tab">Reviews</button>'),
     "stated_empty": place('<div id="x"></div><script>function openUpdates(){x.innerHTML="No updates yet"}</script>', UPDATES_TAB),
@@ -47,6 +77,7 @@ PAGES = {
     "consent": '<html><body><h1>Before you continue to Google</h1><form action="https://consent.google.com/save"><button>Reject all</button></form></body></html>',
     "captcha": '<html><body><p>Our systems have detected unusual traffic from your computer network.</p><form id="captcha-form"></form></body></html>',
     "limited": place("<p>You're seeing a limited view of Google Maps. Sign in</p>"),
+    "limited_captcha": place("<p>You're seeing a limited view of Google Maps.</p><form id='captcha-form'></form>"),
     "results": '<html><body><div role="main"><h1>Results</h1><div role="feed">'
     '<div><a href="https://www.google.com/maps/place/A">Other Cafe, a place that is not ours</a></div>'
     '<div><a href="https://www.google.com/maps/place/B">Another Cafe, also not ours at all</a></div></div></div></body></html>',
@@ -121,7 +152,8 @@ async def test_absence_is_reported_only_from_a_loaded_business_page(page):
     [
         ("consent", "VERIFICATION_REQUIRED", CollectionReason.CONSENT_REQUIRED),
         ("captcha", "VERIFICATION_REQUIRED", CollectionReason.CAPTCHA),
-        ("limited", "VERIFICATION_REQUIRED", CollectionReason.LIMITED_VIEW),
+        ("limited", "NOT_CHECKED", CollectionReason.LIMITED_VIEW),
+        ("limited_captcha", "VERIFICATION_REQUIRED", CollectionReason.CAPTCHA),
         ("results", "ERROR", CollectionReason.NOT_A_PLACE),
         ("changed_layout", "ERROR", CollectionReason.LAYOUT_CHANGED),
         ("unreadable_posts", "ERROR", CollectionReason.LAYOUT_CHANGED),
@@ -132,6 +164,36 @@ async def test_every_other_page_is_a_failure_with_its_reason(page, status, reaso
     assert (result.status, result.reason_code) == (status, reason)
     assert result.posts == []
     assert result.error_message
+
+
+@pytest.mark.asyncio
+async def test_the_limited_view_still_gives_its_latest_post():
+    result, _ = await collect(html=limited(owner_post(LATEST)))
+    assert (result.status, result.reason_code) == ("SUCCESS", CollectionReason.LIMITED_VIEW)
+    [found] = result.posts
+    assert (found.text_content, found.published_precision, found.text_truncated) == (LATEST, "day", False)
+    assert (found.cta_url, found.media_urls) == ("https://bean.example/roast", ["https://lh3.googleusercontent.com/roast=h400"])
+    again, _ = await collect(html=limited(owner_post(LATEST)))
+    assert again.posts[0].fingerprint == found.fingerprint
+
+
+@pytest.mark.asyncio
+async def test_the_limited_view_without_a_post_is_not_called_no_posts():
+    result, _ = await collect(html=limited())
+    assert (result.status, result.reason_code, result.posts) == ("NOT_CHECKED", CollectionReason.LIMITED_VIEW, [])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text, extra", [("Our autumn roast is back, and it is…", ""), (LATEST, "<button>More</button>")])
+async def test_only_a_visibly_shortened_post_counts_as_cut(text, extra):
+    result, _ = await collect(html=limited(owner_post(text, extra)))
+    assert result.posts[0].text_truncated
+
+
+@pytest.mark.asyncio
+async def test_an_error_page_is_not_mistaken_for_the_limited_view():
+    result, _ = await collect(html=limited(), status=503)
+    assert (result.status, result.reason_code) == ("ERROR", CollectionReason.PAGE_UNAVAILABLE)
 
 
 @pytest.mark.asyncio

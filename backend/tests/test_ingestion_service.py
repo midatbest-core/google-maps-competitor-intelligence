@@ -216,3 +216,20 @@ async def test_media_duplicate(db: Session, ingestion_service, setup_data):
     
     media_count = db.query(PostMedia).filter_by(post_id=res1.post_id).count()
     assert media_count == 1
+
+
+@pytest.mark.asyncio
+async def test_without_a_downloader_only_the_addresses_are_kept(db: Session, storage, setup_data):
+    service = IngestionService(db, storage)
+
+    async def visit(*urls):
+        return await service.ingest_post(
+            setup_data["project_id"], setup_data["business_id"], setup_data["run_comp_id"],
+            NormalizedPost(source_id="post-url", fingerprint="fp-url", text_content="Url", media_urls=list(urls)),
+        )
+
+    first = await visit("https://lh3.googleusercontent.com/a", "https://lh3.googleusercontent.com/b")
+    await visit("https://lh3.googleusercontent.com/a", "https://lh3.googleusercontent.com/b2")
+    media = db.query(PostMedia).filter_by(post_id=first.post_id).all()
+    assert {m.media_url for m in media} == {"https://lh3.googleusercontent.com/a", "https://lh3.googleusercontent.com/b2"}
+    assert all(m.storage_key is None and m.download_status == "LINKED" for m in media)

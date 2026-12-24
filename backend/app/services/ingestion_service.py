@@ -123,6 +123,23 @@ class IngestionService:
 
         return updated
 
+    def _link_media(self, post: Post, urls: List[str]) -> None:
+        """Keep where the images are. Nothing is requested.
+
+        Google may hand out another address for the same image on the next visit, so an
+        unknown address first replaces one that is no longer offered.
+        """
+        known = self.db.query(PostMedia).filter(PostMedia.post_id == post.id).order_by(PostMedia.created_at, PostMedia.id).all()
+        replaceable = [m for m in known if m.media_url not in urls]
+        for url in urls:
+            if len(url) > 1024 or any(m.media_url == url for m in known):
+                continue
+            if replaceable:
+                replaceable.pop(0).media_url = url
+            else:
+                self.db.add(PostMedia(post_id=post.id, media_url=url, download_status="LINKED"))
+        self.db.commit()
+
     async def ingest_post(
         self, 
         project_id: str, 
@@ -202,7 +219,9 @@ class IngestionService:
         media_saved = 0
         media_failed = 0
         
-        if post_data.media_urls and self.media_downloader:
+        if post_data.media_urls and not self.media_downloader:
+            self._link_media(post, post_data.media_urls)
+        elif post_data.media_urls:
             for idx, url in enumerate(post_data.media_urls):
                 # Simple deterministic key for media id: hash of URL
                 media_id = hashlib.sha256(url.encode()).hexdigest()

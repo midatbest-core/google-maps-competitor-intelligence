@@ -142,7 +142,12 @@ class CombinedIntelligenceService:
             role = "OUR BUSINESS" if business_id == data.own_id else "COMPETITOR"
             posts = data.by_business.get(business_id, [])
             theirs = [r for r in reviews if r.business_id == business_id]
-            lines.append(f"\n## {role}: {_one_line(name)} ({len(posts)} posts and {len(theirs)} reviews on file)")
+            known = f"{len(posts)} posts and {len(theirs)} reviews on file"
+            if business_id in data.unchecked:
+                known += "; its posts could not be checked last time, so do not say that it does not post"
+            elif business_id in data.incomplete:
+                known += "; only some of its posts could be seen, so say nothing about how often it posts"
+            lines.append(f"\n## {role}: {_one_line(name)} ({known})")
             for post in posts[:per_business]:
                 facts = post.analysis
                 ref = evidence.add(
@@ -167,11 +172,11 @@ class CombinedIntelligenceService:
 
         gaps = insights.gaps(insights.compare(data, insights.topic_labels))[:8]
         if data.own_id and gaps:
-            lines.append("\n## CALCULATED TOPIC GAPS (share of posts, competitors against us)")
-            lines += [
-                f"- {g['label']}: {g['competitor_share']}% against {g['own_share'] or 0}% ({g['confidence']} evidence)"
-                for g in gaps
-            ]
+            what = "share of posts" if data.share_reliable else "number of posts, too few for percentages"
+            lines.append(f"\n## CALCULATED TOPIC GAPS ({what}, competitors against us)")
+            for g in gaps:
+                figures = f"{g['competitor_share']}% against {g['own_share'] or 0}%" if g["share_reliable"] else insights.describe_share(g)
+                lines.append(f"- {g['label']}: {figures} ({g['confidence']} evidence)")
         own = data.project.own_business
         return INTELLIGENCE_PROMPT.format(
             business=_one_line(own.business_name) if own else "not set",

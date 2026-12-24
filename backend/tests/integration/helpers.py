@@ -1,4 +1,5 @@
 import signal
+from datetime import datetime, timedelta, timezone
 
 from arq.worker import Worker
 
@@ -22,6 +23,14 @@ class ScriptedPosts:
             return await answer()
         if answer == "captcha":
             return ScrapeResult(status="VERIFICATION_REQUIRED", reason_code=CollectionReason.CAPTCHA, error_message="CAPTCHA")
+        if answer == "limited":
+            return ScrapeResult(status="NOT_CHECKED", reason_code=CollectionReason.LIMITED_VIEW, error_message="Limited")
+        if answer == "glimpse":
+            text = f"The latest post of business {cid}, the only one that can be seen."
+            return ScrapeResult(reason_code=CollectionReason.LIMITED_VIEW, posts=[
+                NormalizedPost(fingerprint=f"{cid}-latest", text_content=text, published_precision="day",
+                               published_date=datetime.now(timezone.utc) - timedelta(days=2), media_urls=[f"https://lh3.googleusercontent.com/{len(self.calls)}"]),
+            ])
         if answer == "broken":
             return ScrapeResult(status="ERROR", reason_code=CollectionReason.LAYOUT_CHANGED, error_message="Changed")
         if answer == "empty":

@@ -235,6 +235,8 @@ export interface Comparison {
   competitor_share: number;
   own_share: number | null;
   gap_score: number;
+  /** False when a compared business has too few posts for percentages to mean anything. */
+  share_reliable: boolean;
   confidence: 'strong' | 'moderate' | 'weak';
   evidence_post_ids: string[];
 }
@@ -243,6 +245,7 @@ export interface Activity {
   business_id: string;
   business_name: string;
   is_own: boolean;
+  partial: boolean;
   count: number;
   analyzed: number;
   undated: number;
@@ -256,6 +259,7 @@ export interface Analytics {
     days: number | null;
     posts: number;
     posts_analyzed: number;
+    posts_image_only: number;
     own_posts: number;
     own_posts_analyzed: number;
     competitors: number;
@@ -266,7 +270,7 @@ export interface Analytics {
   topics: { topic: string; count: number }[];
   publishing_patterns: { posts_per_competitor: Activity[] };
   timeline: { unit: 'week' | 'month'; periods: { start: string; counts: Record<string, number> }[]; too_vague: number };
-  matrix: { topics: string[]; rows: { business_id: string; business_name: string; is_own: boolean; analyzed: number; shares: (number | null)[] }[] };
+  matrix: { topics: string[]; rows: { business_id: string; business_name: string; is_own: boolean; analyzed: number; shares: (number | null)[]; counts: number[] }[]; share_reliable: boolean };
   detailed_topic_gaps: (Comparison & { topic: string })[];
   detailed_keyword_gaps: (Comparison & { keyword: string })[];
   detailed_content_type_gaps: (Comparison & { content_type: string })[];

@@ -9,7 +9,7 @@ from app.core.errors import ConflictError, InvalidInputError, NotFoundError
 from app.models.auth import Workspace
 from app.models.outbox import OutboxMessage
 from app.models.project import Project
-from app.models.scrape import ScrapeRun, ScrapeRunCompetitor
+from app.models.scrape import COLLECTED_STATUSES, ScrapeRun, ScrapeRunCompetitor
 from app.repositories.project_repo import ProjectRepository
 from app.repositories.scrape_repo import ScrapeRunRepository, ScrapeRunCompetitorRepository
 from app.services.outbox_service import create_outbox_message
@@ -32,12 +32,13 @@ def _silent_for(run: ScrapeRun, now: datetime) -> float:
 
 def close_dead_run(run: ScrapeRun, now: datetime) -> None:
     """End a run whose worker is gone, keeping what it did collect."""
-    done = [c for c in run.competitor_runs if c.status in ("SUCCESS", "NO_DATA")]
-    if done and len(done) == len(run.competitor_runs):
-        run.status = "SUCCESS"
+    done = [c for c in run.competitor_runs if c.status in COLLECTED_STATUSES]
+    visited = [c for c in run.competitor_runs if c.status in (*COLLECTED_STATUSES, "NOT_CHECKED")]
+    if visited and len(visited) == len(run.competitor_runs):
+        run.status = "PARTIAL_SUCCESS" if any(c.is_incomplete for c in visited) else "SUCCESS"
         run.competitors_failed = 0
     else:
-        run.status = "PARTIAL_SUCCESS" if done else "FAILED"
+        run.status = "PARTIAL_SUCCESS" if visited else "FAILED"
         run.error_logs = ["Marked as FAILED due to worker heartbeat expiration"]
         for c in run.competitor_runs:
             if c.status == "RUNNING":
@@ -193,7 +194,7 @@ class ScrapeService:
                 return run
             if run.status in ACTIVE_STATUSES:
                 raise ConflictError(f"Run is already active ({run.status}) and cannot be resumed")
-            unfinished = [c for c in run.competitor_runs if c.status not in ("SUCCESS", "NO_DATA")]
+            unfinished = [c for c in run.competitor_runs if c.status not in COLLECTED_STATUSES]
             if run.status == "SUCCESS" or (run.competitor_runs and not unfinished):
                 raise ConflictError("Every business in this run was already collected. Start a new run instead.")
             self._release_or_reject_active_run(run.project_id, ignore_run_id=run.id)

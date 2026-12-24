@@ -14,6 +14,7 @@ class Comparison(BaseModel):
     competitor_share: float  # average percentage of a competitor's posts
     own_share: Optional[float]  # None when none of the own posts were analysed
     gap_score: float  # competitor_share minus own_share, in percentage points
+    share_reliable: bool = True  # False when a compared business has too few posts for percentages
     confidence: str  # strong, moderate or weak
     evidence_post_ids: List[str]
 
@@ -55,6 +56,7 @@ class BusinessActivity(BaseModel):
     business_id: str
     business_name: str
     is_own: bool
+    partial: bool = False  # only some of its posts could be seen
     count: int
     analyzed: int
     undated: int
@@ -89,10 +91,13 @@ class Coverage(BaseModel):
     days: Optional[int]
     posts: int
     posts_analyzed: int
+    posts_image_only: int = 0
     own_posts: int
     own_posts_analyzed: int
     competitors: int
     competitors_with_posts: int
+    competitors_limited: int = 0  # Google showed only their latest post
+    competitors_not_checked: int = 0
     last_collected_at: Optional[datetime]
     warnings: List[str]
 
@@ -103,11 +108,13 @@ class MatrixRow(BaseModel):
     is_own: bool
     analyzed: int
     shares: List[Optional[float]]
+    counts: List[int]
 
 
 class TopicMatrix(BaseModel):
     topics: List[str]
     rows: List[MatrixRow]
+    share_reliable: bool = True
 
 
 class BusinessChange(BaseModel):

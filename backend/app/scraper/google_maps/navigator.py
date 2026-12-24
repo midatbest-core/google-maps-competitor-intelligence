@@ -10,7 +10,8 @@ from app.core.config import settings
 logger = logging.getLogger(__name__)
 
 # Only markers that belong to a post. A generic role="feed" is deliberately absent:
-# search results and reviews use it too, and would be stored as posts.
+# search results and reviews use it too, and would be stored as posts. So is ".waIsr",
+# which the category buttons above the map share with posts.
 POST_SELECTOR = ", ".join(
     [
         "[data-post-id]",
@@ -19,7 +20,6 @@ POST_SELECTOR = ", ".join(
         ".localPostExpanded",
         ".TrG26d",
         ".SBD2Rc",
-        ".waIsr",
         ".ODSEW-BN9H-post",
     ]
 )
@@ -34,10 +34,13 @@ _LOCAL_POSTS_NAME = re.compile(r"(see|view)( all)? (local )?(posts|updates)", re
 _SCROLL_JS = """
 (selector) => {
   const posts = document.querySelectorAll(selector);
-  let el = posts.length ? posts[posts.length - 1] : document.querySelector('[role="main"]');
+  const main = document.querySelector('[role="main"]');
+  const scrolls = e => /(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 4;
+  // Without a post to start from, take the largest scrolling panel inside the business page.
+  let el = posts.length ? posts[posts.length - 1]
+    : [...(main?.querySelectorAll('*') ?? [])].filter(scrolls).sort((a, b) => b.scrollHeight - a.scrollHeight)[0] ?? main;
   while (el && el !== document.documentElement) {
-    const style = getComputedStyle(el);
-    if (/(auto|scroll)/.test(style.overflowY) && el.scrollHeight > el.clientHeight + 4) {
+    if (scrolls(el)) {
       el.scrollTop = el.scrollHeight;
       return true;
     }
@@ -87,6 +90,11 @@ class ProfileNavigator:
                 await item.click(timeout=5_000)
                 return True
         return False
+
+    async def look_for_latest_post(self) -> None:
+        """The limited view holds one post at most, so one scroll and a short wait are enough."""
+        await self.page.evaluate(_SCROLL_JS, POST_SELECTOR)
+        await self._wait_for_posts(2.0)
 
     async def _wait_for_posts(self, seconds: float = 8.0) -> None:
         for _ in range(int(seconds / 0.25)):

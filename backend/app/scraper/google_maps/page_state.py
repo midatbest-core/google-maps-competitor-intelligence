@@ -16,7 +16,7 @@ from app.scraper.schemas import CollectionReason
 MESSAGES = {
     CollectionReason.CAPTCHA: "Google asked for a CAPTCHA, so collection stopped. Wait before trying again.",
     CollectionReason.CONSENT_REQUIRED: "Google showed its cookie consent page instead of the business page.",
-    CollectionReason.LIMITED_VIEW: "Google showed a limited view that hides posts, so posts could not be checked.",
+    CollectionReason.LIMITED_VIEW: "Google showed its limited view without any post, so posts could not be checked.",
     CollectionReason.RATE_LIMITED: "Google is limiting requests from this server. Wait before trying again.",
     CollectionReason.PAGE_UNAVAILABLE: "Google Maps did not return the business page.",
     CollectionReason.NOT_A_PLACE: "The saved link opens a list of results, not one business. Update the link.",
@@ -35,7 +35,10 @@ def _visible_text(soup: BeautifulSoup) -> str:
 
 
 def find_block(url: str, http_status: Optional[int], soup: BeautifulSoup) -> Optional[CollectionReason]:
-    """Return why this page cannot be used, or None when nothing is in the way."""
+    """Return what is in the way on this page, or None when nothing is.
+
+    LIMITED_VIEW is the only answer that still leaves something to read.
+    """
     parts = urlsplit(url or "")
     host = (parts.hostname or "").lower()
 
@@ -51,10 +54,11 @@ def find_block(url: str, http_status: Optional[int], soup: BeautifulSoup) -> Opt
     text = _visible_text(soup)
     if "before you continue to google" in text:
         return CollectionReason.CONSENT_REQUIRED
-    if "limited view of google maps" in text:
-        return CollectionReason.LIMITED_VIEW
     if http_status is not None and http_status >= 400:
         return CollectionReason.PAGE_UNAVAILABLE
+    # Last, because it does not stop a collection: the page still shows the latest post.
+    if "limited view of google maps" in text:
+        return CollectionReason.LIMITED_VIEW
     return None
 
 

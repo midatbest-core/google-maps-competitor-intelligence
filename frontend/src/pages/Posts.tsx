@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { FileText, SearchX } from 'lucide-react';
-import { analyzeRemainingPosts, getAnalytics, getProjectCompetitors, getProjectPosts, getSimilarPosts, type Post } from '../api';
+import { analyzeRemainingPosts, getAnalytics, getProjectCompetitors, getProjectPosts, getSimilarPosts, type Analytics, type Post } from '../api';
 import { useProject } from '../components/AppLayout';
 import { Quote } from '../components/Evidence';
 import { Dialog, Empty, Field, Loaded, Notice, Page } from '../components/ui';
@@ -19,6 +19,9 @@ export function Pager({ page, pages, onChange }: { page: number; pages: number; 
     </nav>
   );
 }
+
+/** An image without words has nothing to analyse, so it is not waiting for anything. */
+const toAnalyse = (c: Analytics['coverage']) => c.posts - c.posts_analyzed - c.posts_image_only;
 
 export default function Posts() {
   const { projectId, summary } = useProject();
@@ -49,9 +52,9 @@ export default function Posts() {
     `${projectId}?${params}`,
   );
   const businesses = useLoad(() => getProjectCompetitors(projectId), projectId);
-  const analytics = useLoad(() => getAnalytics(projectId), projectId, data => (queued && data.coverage.posts_analyzed < data.coverage.posts ? 5000 : null));
+  const analytics = useLoad(() => getAnalytics(projectId), projectId, data => (queued && toAnalyse(data.coverage) > 0 ? 5000 : null));
   const coverage = analytics.data?.coverage;
-  const waiting = coverage ? coverage.posts - coverage.posts_analyzed : 0;
+  const waiting = coverage ? toAnalyse(coverage) : 0;
 
   const analyse = async () => {
     try {
@@ -101,7 +104,7 @@ export default function Posts() {
             return (
               <article className="post" key={post.id}>
                 <div className="row"><h2>{post.business.business_name}</h2><span className="muted">{formatDate(post.published_date, post.published_precision)}</span></div>
-                <p className="prose">{post.text_content || 'This post has no text.'}</p>
+                <p className="prose">{post.text_content || 'Image only, without text.'}</p>
                 <div className="row">
                   {post.analysis?.topic && <span className="tag">{post.analysis.topic}</span>}
                   {post.analysis?.offer_or_promotion && !/^(none|no offer|n\/a)$/i.test(post.analysis.offer_or_promotion) && <span className="tag">Offer: {post.analysis.offer_or_promotion}</span>}
@@ -132,7 +135,7 @@ function PostDialog({ projectId, post, onClose }: { projectId: string; post: Pos
         <Quote business={post.business.business_name} text={post.text_content} date={formatDate(post.published_date, post.published_precision)} url={post.source_url} />
         {facts.length > 0 ? (
           <table><tbody>{facts.map(([k, v]) => <tr key={k}><th scope="row">{k}</th><td>{v}</td></tr>)}</tbody></table>
-        ) : <p className="muted">This post has not been analysed yet.</p>}
+        ) : <p className="muted">{post.text_content ? 'This post has not been analysed yet.' : 'This post is image only, so its topic is unknown.'}</p>}
         <section className="stack">
           <h3>Similar posts</h3>
           <Loaded from={similar} rows={2}>{s => s.items.length ? <>

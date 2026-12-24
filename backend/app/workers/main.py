@@ -3,11 +3,10 @@ from datetime import datetime, timezone
 import logging
 from app.core.config import settings
 from app.core.database import SessionLocal
-from app.models.scrape import ScrapeRun, ScrapeRunCompetitor, ScrapeObservation
+from app.models.scrape import COLLECTED_STATUSES, ScrapeRun, ScrapeRunCompetitor, ScrapeObservation
 from app.models.post import Post
 from arq.connections import RedisSettings
 from app.services.ingestion_service import IngestionService
-from app.services.media_downloader import SimpleMediaDownloader
 from app.core.storage import LocalStorageProvider
 
 logger = logging.getLogger(__name__)
@@ -128,9 +127,8 @@ async def _collect_posts(adapter, target_url: str):
 
 async def _save_posts(db, ctx, run, c, result) -> None:
     """Store what was collected and record exactly how it went."""
-    service = IngestionService(
-        db, LocalStorageProvider(base_dir=settings.LOCAL_STORAGE_DIR), SimpleMediaDownloader()
-    )
+    # No downloader: the interface shows Google's own image addresses and nothing reads the files.
+    service = IngestionService(db, LocalStorageProvider(base_dir=settings.LOCAL_STORAGE_DIR))
     project_id, competitor_run_id, business_id = run.project_id, c.id, c.business_id
     outcomes = {"NEW_POST": 0, "UPDATED_POST": 0, "EXISTING_POST": 0, "FAILED": 0}
     to_analyze = []
@@ -156,7 +154,10 @@ async def _save_posts(db, ctx, run, c, result) -> None:
     if outcomes["FAILED"]:
         saved = len(result.posts) - outcomes["FAILED"]
         c.status = "SUCCESS" if saved else "ERROR"
-        c.reason_code = "PARTIAL" if saved else "INTERNAL"
+        if not saved:
+            c.reason_code = "INTERNAL"
+        elif c.reason_code != "LIMITED_VIEW":  # that this was a glimpse matters more
+            c.reason_code = "PARTIAL"
         c.error_message = f"{c.posts_failed} of {c.posts_discovered} posts could not be saved."
     db.commit()
 
@@ -206,15 +207,15 @@ def _claim_run(db, run_id: str, now: datetime) -> bool:
 
 
 def _finish_run(db, run, competitor_runs) -> None:
-    done = [c for c in competitor_runs if c.status in ("SUCCESS", "NO_DATA")]
+    done = [c for c in competitor_runs if c.status in COLLECTED_STATUSES]
     failed = [c for c in competitor_runs if c.status in ("FAILED", "ERROR")]
     run.competitors_succeeded = len(done)
     run.competitors_failed = len(failed)
     if any(c.status in ("VERIFICATION_REQUIRED", "PENDING") for c in competitor_runs):
         status = "PAUSED_MANUAL_INTERVENTION"
-    elif failed and not done:
+    elif failed and len(failed) == len(competitor_runs):
         status = "FAILED"
-    elif failed or any(c.posts_failed or c.review_status not in (None, "SUCCESS", "NO_DATA") for c in done):
+    elif any(c.is_incomplete for c in competitor_runs):
         status = "PARTIAL_SUCCESS"
     else:
         status = "SUCCESS"
@@ -248,7 +249,7 @@ async def _execute_scrape_job(ctx, run_id: str):
         competitor_runs = db.query(ScrapeRunCompetitor).filter(
             ScrapeRunCompetitor.scrape_run_id == run_id
         ).order_by(ScrapeRunCompetitor.created_at.asc(), ScrapeRunCompetitor.id.asc()).all()
-        has_incomplete = any(c.status not in ("SUCCESS", "NO_DATA") for c in competitor_runs)
+        has_incomplete = any(c.status not in COLLECTED_STATUSES for c in competitor_runs)
 
         # GUARD: Completed runs must never be restarted by duplicate or expired ARQ jobs
         if run.status == "SUCCESS" or (run.status in ("FAILED", "PARTIAL_SUCCESS", "PAUSED_MANUAL_INTERVENTION") and not has_incomplete):
@@ -282,7 +283,7 @@ async def _execute_scrape_job(ctx, run_id: str):
 
         total = len(competitor_runs)
         for idx, c in enumerate(competitor_runs, 1):
-            if c.status in ("SUCCESS", "NO_DATA"):
+            if c.status in COLLECTED_STATUSES:
                 continue
             logger.info(f"Processing competitor {idx} of {total}: {c.business.business_name}")
             c.status = "RUNNING"
@@ -505,7 +506,7 @@ async def scheduler_tick(ctx):
     logger.info("Running scheduler tick")
     db = SessionLocal()
     try:
-        from app.services.scrape_service import ScrapeService
+        from app.services.scrape_service import ScrapeService, close_dead_run
         from sqlalchemy import select
         from app.models.scrape import ScrapeSchedule, ScrapeRun
 
@@ -556,20 +557,7 @@ async def scheduler_tick(ctx):
                 if last_alive:
                     last_alive = last_alive.replace(tzinfo=timezone.utc) if last_alive.tzinfo is None else last_alive
                     if (now - last_alive).total_seconds() > 300:
-                        all_comps = active_run.competitor_runs
-                        if all_comps and all(cr.status in ("SUCCESS", "NO_DATA") for cr in all_comps):
-                            active_run.status = "SUCCESS"
-                            active_run.competitors_succeeded = len(all_comps)
-                            active_run.competitors_failed = 0
-                        else:
-                            any_succeeded = any(cr.status in ("SUCCESS", "NO_DATA") for cr in (all_comps or []))
-                            active_run.status = "PARTIAL_SUCCESS" if any_succeeded else "FAILED"
-                            active_run.error_logs = ["Marked as FAILED due to heartbeat expiration (worker dead)"]
-                            for cr in (all_comps or []):
-                                if cr.status == "RUNNING":
-                                    cr.status = "FAILED"
-                                    cr.error_message = "Worker process interrupted"
-                        active_run.end_time = now
+                        close_dead_run(active_run, now)
                         db.commit()
                         active_run = None
 

@@ -87,5 +87,5 @@ Serve the contents of the `frontend/dist` folder using a CDN, Nginx, or any stat
 - Keep one worker unless you need more. A worker opens one browser at a time and runs up to five jobs.
 
 ## Scalability notes
-- **Storage**: images are written to `LOCAL_STORAGE_DIR` of the worker. Use a persistent disk if you need them.
-- **Collection**: more workers mean more requests to Google Maps and more blocks. When Google asks for verification, the run pauses and can be resumed later. Do not try to get around such blocks.
+- **Storage**: images are not downloaded. The interface shows them from Google's addresses, so no persistent disk is needed. Files saved by earlier versions stay where they are.
+- **Collection**: more workers mean more requests to Google Maps and more blocks. When Google asks for verification or limits requests, the run pauses and can be resumed later. Do not try to get around such blocks.

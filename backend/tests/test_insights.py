@@ -7,6 +7,7 @@ import pytest
 
 from app.core.errors import ConflictError
 from app.models import AIAnalysis, BusinessProfile, Post, Project, ProjectCompetitor, Review
+from app.models.scrape import ScrapeRun, ScrapeRunCompetitor
 from app.providers.ai.fake import FakeAIProvider
 from app.providers.ai.gemini import GeminiAPIError, GeminiProvider, GeminiResponseError
 from app.providers.embedding import factory as embedding_factory
@@ -167,6 +168,101 @@ def test_the_matrix_shows_shares_and_leaves_unknown_empty(db):
     matrix = m.summary()["matrix"]
     assert matrix["topics"] == ["Brunch", "Coffee"]
     assert [r["shares"] for r in matrix["rows"]] == [[100.0, 0.0], [75.0, 25.0], [None, None]]
+
+
+# --- partial data ----------------------------------------------------------
+
+def visit(m, business, status="SUCCESS", reason=None, days_ago=0):
+    run = ScrapeRun(project_id=m.project.id, status="PARTIAL_SUCCESS")
+    m.db.add(run)
+    m.db.flush()
+    m.db.add(ScrapeRunCompetitor(
+        scrape_run_id=run.id, business_id=business.id, status=status, reason_code=reason,
+        completed_at=NOW - timedelta(days=days_ago),
+    ))
+    m.db.commit()
+
+
+def rhythm(summary):
+    return {a["business_name"]: (a["partial"], a["posts_per_week"]) for a in summary["publishing_patterns"]["posts_per_competitor"]}
+
+
+def test_a_glimpse_gives_no_rate_and_no_change(db):
+    m = Market(db)
+    for days in (70, 45, 5):
+        m.post(m.rivals[0], "Coffee", days_ago=days, times=5)
+        m.post(m.rivals[1], "Coffee", days_ago=days, times=5)
+    visit(m, m.rivals[0], days_ago=9)
+    visit(m, m.rivals[0], reason="LIMITED_VIEW", days_ago=1)
+    visit(m, m.rivals[1], reason="LIMITED_VIEW", days_ago=9)
+    visit(m, m.rivals[1], days_ago=1)  # the whole list was seen later
+    summary = m.summary(days=90)
+    assert rhythm(summary) == {"Us": (False, 0.0), "Rival 1": (True, None), "Rival 2": (False, 1.17)}
+    assert "Of 1 of 2 competitors Google showed only the latest post" in " ".join(summary["coverage"]["warnings"])
+    comparable = {b["business_name"]: b["comparable"] for b in AnalyticsService(db).get_changes(m.project.id, 30)["businesses"]}
+    assert comparable == {"Us": False, "Rival 1": False, "Rival 2": True}
+
+
+def test_a_failed_visit_does_not_hide_that_the_posts_are_a_glimpse(db):
+    m = Market(db, competitors=1)
+    m.post(m.rivals[0], "Coffee")
+    visit(m, m.rivals[0], reason="LIMITED_VIEW", days_ago=2)
+    visit(m, m.rivals[0], status="ERROR", reason="TIMEOUT", days_ago=1)
+    assert rhythm(m.summary(days=90))["Rival 1"] == (True, None)
+
+
+def test_a_business_that_could_not_be_checked_is_never_said_to_have_no_posts(db):
+    m = Market(db, competitors=3)
+    visit(m, m.rivals[0], status="NOT_CHECKED", reason="LIMITED_VIEW")
+    visit(m, m.rivals[1], status="NO_DATA", reason="NO_POSTS")
+    m.post(m.rivals[2], "Coffee", times=3)
+    warnings = " ".join(m.summary()["coverage"]["warnings"])
+    assert "1 of 3 competitors could not be checked" in warnings
+    assert "1 of 3 competitors have no posts" in warnings
+
+
+def test_one_post_is_never_turned_into_a_percentage(db):
+    m = Market(db)
+    m.post(m.rivals[0], "Coffee")
+    m.post(m.rivals[1], "Brunch", times=4)
+    m.post(m.rivals[1], "Coffee")
+    m.post(m.own, "Events", times=5)
+    summary = m.summary()
+    gaps = summary["detailed_topic_gaps"]
+    # Used by more competitors comes first, because the shares cannot be trusted.
+    assert [g["topic"] for g in gaps] == ["Coffee", "Brunch"]
+    assert {(g["share_reliable"], g["confidence"]) for g in gaps} == {(False, "weak")}
+    assert insights.describe_share(gaps[0]) == "2 of 2 competitors, 2 of their posts, 0 of ours"
+    assert not summary["matrix"]["share_reliable"]
+    assert [r["counts"] for r in summary["matrix"]["rows"]] == [[5, 0, 0], [0, 0, 1], [0, 4, 1]]
+    assert "numbers of posts are shown instead of percentages" in " ".join(summary["coverage"]["warnings"])
+
+    m.post(m.rivals[0], "Coffee", times=2)
+    assert all(g["share_reliable"] for g in m.summary()["detailed_topic_gaps"])
+
+
+def test_image_only_posts_are_not_waiting_for_analysis(db):
+    m = Market(db, competitors=1)
+    m.post(m.rivals[0], "Coffee", times=3)
+    m.post(m.rivals[0], text=None)
+    coverage = m.summary()["coverage"]
+    assert (coverage["posts"], coverage["posts_analyzed"], coverage["posts_image_only"]) == (4, 3, 1)
+    warnings = " ".join(coverage["warnings"])
+    assert "1 of 4 posts are image only" in warnings and "not been analysed" not in warnings
+
+
+@pytest.mark.asyncio
+async def test_the_report_prompt_has_no_percentage_from_a_single_post(db):
+    m = Market(db)
+    m.post(m.rivals[0], "Coffee")
+    visit(m, m.rivals[0], reason="LIMITED_VIEW")
+    visit(m, m.rivals[1], status="NOT_CHECKED", reason="LIMITED_VIEW")
+    m.post(m.own, "Events", times=5)
+    ai = ScriptedAI()
+    await CombinedIntelligenceService(db, ai).generate_report(m.project.id)
+    data = ai.prompt.split("<DATA>")[1]
+    assert "%" not in data and "1 of 1 competitors" in data
+    assert "say nothing about how often it posts" in data and "do not say that it does not post" in data
 
 
 # --- reports ---------------------------------------------------------------

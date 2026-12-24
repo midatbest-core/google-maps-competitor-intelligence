@@ -71,6 +71,54 @@ async def test_failures_are_visible_and_do_not_stop_others(api):
     assert (first["status"], first["reason_code"], first["error_message"]) == ("ERROR", "LAYOUT_CHANGED", "Changed")
 
 
+async def test_the_limited_view_is_partial_and_never_stops_or_empties_a_run(api, pg, monkeypatch):
+    async def refuse(*args, **kwargs):
+        raise AssertionError("Images must not be downloaded")
+
+    monkeypatch.setattr("app.services.media_downloader.SimpleMediaDownloader.download", refuse)
+    project_id = await make_project(api, 1, 2, 3)
+    source = ScriptedPosts(c1="glimpse", c2="limited", c3="captcha")
+    run_id = await start(api, project_id)
+    await run_worker(source)
+    run = await get_run(api, run_id)
+    assert source.calls == ["1", "2", "3"]
+    assert run["status"] == "PAUSED_MANUAL_INTERVENTION"  # because of the CAPTCHA only
+    assert [(c["status"], c["reason_code"], c["new_posts"]) for c in run["competitor_runs"]] == [
+        ("SUCCESS", "LIMITED_VIEW", 1), ("NOT_CHECKED", "LIMITED_VIEW", 0), ("VERIFICATION_REQUIRED", "CAPTCHA", 0),
+    ]
+
+    source.answers["c3"] = "limited"
+    assert (await api.post(f"/scrape-runs/{run_id}/resume")).status_code == 200
+    await run_worker(source)
+    run = await get_run(api, run_id)
+    assert (run["status"], run["competitors_succeeded"], run["competitors_failed"], run["competitors_completed"]) == (
+        "PARTIAL_SUCCESS", 1, 0, 3)
+
+    second = await start(api, project_id)
+    await run_worker(source)
+    assert (await get_run(api, second))["competitor_runs"][0]["duplicates_skipped"] == 1
+    # The same post, although Google gave its image a new address.
+    [post] = pg.query(Post)
+    assert [m.media_url for m in post.media] == ["https://lh3.googleusercontent.com/6"]
+
+    coverage = (await api.get(f"/projects/{project_id}/analytics/summary")).json()["coverage"]
+    assert (coverage["competitors_limited"], coverage["competitors_not_checked"]) == (1, 2)
+    warnings = " ".join(coverage["warnings"])
+    assert "2 of 3 competitors could not be checked" in warnings and "have no posts" not in warnings
+
+
+@pytest.mark.parametrize("answers, status", [
+    (dict(c1="limited", c2="limited"), "PARTIAL_SUCCESS"),
+    (dict(c1="limited", c2="broken"), "PARTIAL_SUCCESS"),
+    (dict(c1="broken", c2="broken"), "FAILED"),
+])
+async def test_a_run_fails_only_when_every_business_failed(api, answers, status):
+    project_id = await make_project(api, 1, 2)
+    run_id = await start(api, project_id)
+    await run_worker(ScriptedPosts(**answers))
+    assert (await get_run(api, run_id))["status"] == status
+
+
 async def test_two_workers_never_collect_the_same_run(api, redis):
     project_id = await make_project(api, 1)
     release = asyncio.Event()

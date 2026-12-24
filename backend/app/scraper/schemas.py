@@ -10,7 +10,7 @@ class CollectionReason(StrEnum):
     PARTIAL = "PARTIAL"
     CAPTCHA = "CAPTCHA"
     CONSENT_REQUIRED = "CONSENT_REQUIRED"
-    LIMITED_VIEW = "LIMITED_VIEW"
+    LIMITED_VIEW = "LIMITED_VIEW"  # the signed-out page, which shows the latest post at most
     RATE_LIMITED = "RATE_LIMITED"
     PAGE_UNAVAILABLE = "PAGE_UNAVAILABLE"
     NOT_A_PLACE = "NOT_A_PLACE"
@@ -24,7 +24,6 @@ class CollectionReason(StrEnum):
 BLOCKING_REASONS = frozenset({
     CollectionReason.CAPTCHA,
     CollectionReason.CONSENT_REQUIRED,
-    CollectionReason.LIMITED_VIEW,
     CollectionReason.RATE_LIMITED,
 })
 # These often succeed on a second try.
@@ -51,8 +50,9 @@ class ExtractionFailure(BaseModel):
 class ScrapeResult(BaseModel):
     posts: List[NormalizedPost] = []
     failures: List[ExtractionFailure] = []
-    # NO_DATA is a claim that the business has no posts. Anything uncertain is ERROR.
-    status: str = "SUCCESS" # SUCCESS, VERIFICATION_REQUIRED, NO_DATA, ERROR
+    # NO_DATA is a claim that the business has no posts. NOT_CHECKED means the page opened but
+    # does not tell. Anything else uncertain is ERROR.
+    status: str = "SUCCESS" # SUCCESS, VERIFICATION_REQUIRED, NO_DATA, NOT_CHECKED, ERROR
     reason_code: Optional[CollectionReason] = None
     error_message: Optional[str] = None
     page_title: Optional[str] = None

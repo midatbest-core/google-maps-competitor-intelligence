@@ -87,7 +87,8 @@ class GoogleMapsAdapter(SourceAdapter):
         soup = await self._soup(page)
 
         reason = page_state.find_block(page.url, http_status, soup)
-        if reason:
+        limited = reason == CollectionReason.LIMITED_VIEW
+        if reason and not limited:
             return self._failed(reason)
         name = page_state.place_name(soup)
         if not name:
@@ -97,33 +98,49 @@ class GoogleMapsAdapter(SourceAdapter):
                 else CollectionReason.LAYOUT_CHANGED
             )
 
-        has_updates_view = await navigator.open_updates()
-        if not has_updates_view:
-            await navigator.scroll_for_inline_posts()
-        if await navigator.post_count():
-            await navigator.load_all_posts()
-            await navigator.expand_long_posts()
+        has_updates_view = False
+        if limited:
+            await navigator.look_for_latest_post()
+        else:
+            has_updates_view = await navigator.open_updates()
+            if not has_updates_view:
+                await navigator.scroll_for_inline_posts()
+            if await navigator.post_count():
+                await navigator.load_all_posts()
+                await navigator.expand_long_posts()
         soup = await self._soup(page)
 
         # A block can appear after the first page, so look again before trusting absence.
         reason = page_state.find_block(page.url, None, soup)
-        if reason:
+        limited = limited or reason == CollectionReason.LIMITED_VIEW
+        if reason and reason != CollectionReason.LIMITED_VIEW:
             return self._failed(reason, page_title=name)
 
         containers = PostLocator.locate(soup)[: settings.SCRAPER_MAX_POSTS]
         if not containers:
+            if limited:
+                # Neither "no posts" nor a failure: this page does not say either way.
+                return ScrapeResult(
+                    status="NOT_CHECKED",
+                    reason_code=CollectionReason.LIMITED_VIEW,
+                    error_message=page_state.MESSAGES[CollectionReason.LIMITED_VIEW],
+                    page_title=name,
+                )
             if has_updates_view and not page_state.says_no_updates(soup):
                 return self._failed(CollectionReason.LAYOUT_CHANGED, page_title=name)
             return ScrapeResult(
                 status="NO_DATA", reason_code=CollectionReason.NO_POSTS, page_title=name
             )
 
-        result = self._read_posts(containers, inline=not has_updates_view)
+        result = self._read_posts(containers)
         result.page_title = name
+        if limited and result.posts:
+            result.reason_code = CollectionReason.LIMITED_VIEW
+            result.error_message = "Google showed only the latest visible post."
         return result
 
     @staticmethod
-    def _read_posts(containers, *, inline: bool) -> ScrapeResult:
+    def _read_posts(containers) -> ScrapeResult:
         result = ScrapeResult()
         seen: set[str] = set()
         for index, container in enumerate(containers):
@@ -131,7 +148,6 @@ class GoogleMapsAdapter(SourceAdapter):
                 post = Normalizer.normalize(PostExtractor.extract(container))
                 if not post.text_content and not post.media_urls:
                     raise ValueError("The post has no readable text or image")
-                post.text_truncated = post.text_truncated or bool(inline and post.text_content)
                 post.fingerprint = IdentityGenerator.generate_fingerprint(post)
                 if post.fingerprint not in seen:
                     seen.add(post.fingerprint)

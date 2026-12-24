@@ -218,6 +218,7 @@ i.rival { background: var(--rival); }
 .shares li:last-child { border-bottom: 0; }
 .share-text strong { display: block; font-weight: 600; overflow-wrap: anywhere; }
 .share-text span { color: var(--text-soft); font-size: 13.5px; }
+.share-counts { font-size: 14px; font-variant-numeric: tabular-nums; }
 .share-bars { display: grid; gap: 2px; font-size: 13px; }
 .share-bars > div { display: flex; align-items: center; gap: 8px; min-height: 18px; padding-right: 44px; }
 .share-bars i { display: block; height: 10px; min-width: 2px; border-radius: 0 4px 4px 0; }

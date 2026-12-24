@@ -20,6 +20,7 @@ from app.schemas.generation import GenerationRequest, RegenerateRequest, AIStruc
 from app.providers.ai.base import AIProvider
 from app.providers.embedding.base import EmbeddingProvider
 from app.prompts.generation_v1 import PROMPT_VERSION, IDEA_PROMPT_TEMPLATE, FULL_CONTENT_PROMPT_TEMPLATE, OPPORTUNITIES_PROMPT_TEMPLATE
+from app.services.insights import describe_share, shown_gap
 from app.services.similarity_service import SimilarityService
 from app.services.analytics_service import AnalyticsService
 from app.core.config import settings
@@ -545,15 +546,15 @@ class GenerationService:
         context_parts = []
         
         if topic_gaps:
-            topics_str = ", ".join([f"{t['topic']} ({t['competitor_share']:.0f}% of competitor posts, {t['own_share'] or 0:.0f}% of ours, {t['confidence']} evidence)" for t in topic_gaps])
+            topics_str = ", ".join([f"{t['topic']} ({describe_share(t)}, {t['confidence']} evidence)" for t in topic_gaps])
             context_parts.append(f"Topic Gaps: {topics_str}")
             
         if kw_gaps:
-            kws_str = ", ".join([f"{k['keyword']} ({k['competitor_share']:.0f}% of competitor posts, {k['own_share'] or 0:.0f}% of ours, {k['confidence']} evidence)" for k in kw_gaps])
+            kws_str = ", ".join([f"{k['keyword']} ({describe_share(k)}, {k['confidence']} evidence)" for k in kw_gaps])
             context_parts.append(f"Keyword Gaps: {kws_str}")
             
         if type_gaps:
-            types_str = ", ".join([f"{t['content_type']} ({t['competitor_share']:.0f}% of competitor posts, {t['own_share'] or 0:.0f}% of ours, {t['confidence']} evidence)" for t in type_gaps[:settings.GENERATION_MAX_GAPS]])
+            types_str = ", ".join([f"{t['content_type']} ({describe_share(t)}, {t['confidence']} evidence)" for t in type_gaps[:settings.GENERATION_MAX_GAPS]])
             context_parts.append(f"Content Type Gaps: {types_str}")
             
         review_context = self._build_review_context(project_id)
@@ -661,7 +662,12 @@ class GenerationService:
         if context_type in {"topic", "keyword", "content_type"}:
             gap_data = request_context.get("authoritative_gap", {})
             label = filters[context_type]
-            base_intelligence = f"Selected gap evidence only: {context_type}={label}; competitor posts={gap_data.get('competitor_frequency')}; own business posts={gap_data.get('project_frequency')}; average share of competitor posts={gap_data.get('competitor_share')}%; share of own posts={gap_data.get('own_share')}%; strength of evidence={gap_data.get('confidence')}"
+            shares = (
+                f"average share of competitor posts={gap_data.get('competitor_share')}%; share of own posts={gap_data.get('own_share')}%; "
+                if gap_data.get("share_reliable", True)
+                else "too few posts for percentages; "
+            )
+            base_intelligence = f"Selected gap evidence only: {context_type}={label}; competitor posts={gap_data.get('competitor_frequency')}; own business posts={gap_data.get('project_frequency')}; {shares}strength of evidence={gap_data.get('confidence')}"
         elif context_type in {"competitor_post", "marketing_opportunity"}:
             base_intelligence = "Use the selected source item and its linked evidence as the primary context. Do not blend unrelated gaps or posts."
         else:
@@ -702,7 +708,7 @@ class GenerationService:
         if request_context.get("selected_opportunity"):
             sections.append("Selected prior marketing opportunity: " + json.dumps(request_context["selected_opportunity"], ensure_ascii=False))
         if context_type in {"topic", "keyword", "content_type"}:
-            sections.append("Selected authoritative content gap: " + json.dumps({"type": context_type, "value": context_value, **request_context.get("authoritative_gap", {})}, ensure_ascii=False))
+            sections.append("Selected authoritative content gap: " + json.dumps({"type": context_type, "value": context_value, **shown_gap(request_context.get("authoritative_gap", {}))}, ensure_ascii=False))
         summary = "\n".join(sections)
         request_context["evidence_post_ids"] = [item["post_id"] for item in evidence_posts]
         request_context["intelligence_status"] = "insufficient" if not evidence_posts and not competitors else "stale" if stale else "available"

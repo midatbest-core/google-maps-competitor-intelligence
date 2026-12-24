@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from statistics import mean
 from typing import Callable, Iterable, Optional
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -19,6 +20,7 @@ from app.models.competitor import ProjectCompetitor
 from app.models.post import Post
 from app.models.profile import BusinessProfile
 from app.models.project import Project
+from app.models.scrape import COLLECTED_STATUSES, ScrapeRun, ScrapeRunCompetitor
 from app.services.business_matching import normalize_text
 
 SYNTHETIC_PROVIDERS = ("fake", "fake_provider")
@@ -28,6 +30,7 @@ SYNTHETIC_EXCLUDED_KEYWORDS = {
 }
 MAX_EVIDENCE = 10
 MIN_POSTS_FOR_CHANGE = 5
+MIN_POSTS_FOR_SHARE = 3  # One post is a sample: "100% of its posts" would say nothing.
 _FILLER = {"a", "an", "and", "at", "for", "in", "of", "on", "our", "the", "to", "with", "your"}
 
 
@@ -78,9 +81,24 @@ class ProjectData:
     days: Optional[int]
     undated_left_out: int = 0
     by_business: dict[str, list[PostRecord]] = field(default_factory=dict)
+    # Businesses whose last visit showed the latest post at most, and among them those
+    # where it showed nothing, so that it is unknown whether they post.
+    limited: set[str] = field(default_factory=set)
+    unchecked: set[str] = field(default_factory=set)
 
     def analysed(self, business_id: Optional[str]) -> list[PostRecord]:
         return [p for p in self.by_business.get(business_id, []) if p.analysis]
+
+    @property
+    def incomplete(self) -> set[str]:
+        """Businesses whose posts are only partly known, so their rhythm cannot be told."""
+        return self.limited
+
+    @property
+    def share_reliable(self) -> bool:
+        """Shares mean something only when every compared business has a few analysed posts."""
+        amounts = [len(self.analysed(b)) for b in {*self.competitor_ids, self.own_id} if b]
+        return all(n == 0 or n >= MIN_POSTS_FOR_SHARE for n in amounts)
 
 
 def load_project_data(db: Session, project: Project, days: Optional[int] = None) -> ProjectData:
@@ -112,10 +130,39 @@ def load_project_data(db: Session, project: Project, days: Optional[int] = None)
         ))
     oldest = datetime.min.replace(tzinfo=timezone.utc)
     posts.sort(key=lambda p: (p.published or oldest, p.id), reverse=True)
-    data = ProjectData(project, project.own_business_id, competitor_ids, names, posts, days, undated)
+    limited, unchecked = _limited_businesses(db, project.id, ids)
+    data = ProjectData(
+        project, project.own_business_id, competitor_ids, names, posts, days, undated,
+        limited=limited, unchecked=unchecked,
+    )
     for post in posts:
         data.by_business.setdefault(post.business_id, []).append(post)
     return data
+
+
+def _limited_businesses(db: Session, project_id: str, business_ids: list[str]) -> tuple[set[str], set[str]]:
+    """What the last visit that gave an answer could see of each business."""
+    newest = func.row_number().over(
+        partition_by=ScrapeRunCompetitor.business_id,
+        order_by=(ScrapeRunCompetitor.completed_at.desc(), ScrapeRunCompetitor.id),
+    ).label("position")
+    visits = (
+        select(ScrapeRunCompetitor.business_id, ScrapeRunCompetitor.status, ScrapeRunCompetitor.reason_code, newest)
+        .join(ScrapeRun, ScrapeRun.id == ScrapeRunCompetitor.scrape_run_id)
+        .where(
+            ScrapeRun.project_id == project_id,
+            ScrapeRunCompetitor.business_id.in_(business_ids),
+            ScrapeRunCompetitor.completed_at.isnot(None),
+            ScrapeRunCompetitor.status.in_((*COLLECTED_STATUSES, "NOT_CHECKED")),
+            func.coalesce(ScrapeRunCompetitor.reason_code, "") != "POSTS_OFF",
+        )
+        .subquery()
+    )
+    rows = db.execute(
+        select(visits.c.business_id, visits.c.status)
+        .where(visits.c.position == 1, visits.c.reason_code == "LIMITED_VIEW")
+    ).all()
+    return {b for b, _ in rows}, {b for b, status in rows if status == "NOT_CHECKED"}
 
 
 def best_analyses(db: Session, post_ids: list[str]) -> dict[str, AIAnalysis]:
@@ -173,6 +220,7 @@ def compare(data: ProjectData, labels_of: Callable[[PostRecord], Iterable[str]])
     analysed = {b: len(data.analysed(b)) for b in data.names}
     compared = [c for c in data.competitor_ids if analysed.get(c)]
     own_analysed = analysed.get(data.own_id, 0)
+    reliable = data.share_reliable
 
     items = []
     for key, per_business in groups.items():
@@ -196,7 +244,8 @@ def compare(data: ProjectData, labels_of: Callable[[PostRecord], Iterable[str]])
             "competitor_share": round(their_share, 1),
             "own_share": None if own_share is None else round(own_share, 1),
             "gap_score": round(their_share - (own_share or 0.0), 1),
-            "confidence": _confidence(len(their_posts), len(theirs), own_analysed),
+            "share_reliable": reliable,
+            "confidence": _confidence(len(their_posts), len(theirs), own_analysed) if reliable else "weak",
             "evidence_post_ids": [p.id for p in newest_first[:MAX_EVIDENCE]],
         })
     items.sort(key=lambda i: (-i["competitor_frequency"] - i["project_frequency"], i["label"].casefold()))
@@ -211,9 +260,29 @@ def _confidence(posts: int, competitors: int, own_analysed: int) -> str:
     return "weak"
 
 
+def describe_share(item: dict) -> str:
+    """The figures of a comparison in words, without a percentage that rests on a post or two."""
+    if item["share_reliable"]:
+        return f"{item['competitor_share']:.0f}% of competitor posts, {item['own_share'] or 0:.0f}% of ours"
+    return (
+        f"{item['competitor_count']} of {item['competitors_compared']} competitors, "
+        f"{item['competitor_frequency']} of their posts, {item['project_frequency']} of ours"
+    )
+
+
+def shown_gap(item: dict) -> dict:
+    """A gap as an AI may see it: figures that are not reliable are left out."""
+    if item.get("share_reliable", True):
+        return item
+    return {k: v for k, v in item.items() if k not in ("competitor_share", "own_share", "gap_score")}
+
+
 def gaps(items: list[dict]) -> list[dict]:
     """What competitors talk about more than the own business, biggest difference first."""
     found = [i for i in items if i["competitor_frequency"] and i["gap_score"] > 0]
+    if not all(i["share_reliable"] for i in found):
+        # The order must not rest on shares that are not shown.
+        return sorted(found, key=lambda i: (-i["competitor_count"], -i["competitor_frequency"], i["label"].casefold()))
     order = {"strong": 0, "moderate": 1, "weak": 2}
     return sorted(found, key=lambda i: (-i["gap_score"], order[i["confidence"]], i["label"].casefold()))
 
@@ -228,7 +297,10 @@ def activity(data: ProjectData) -> list[dict]:
         posts = data.by_business.get(business_id, [])
         dated = [p.published for p in posts if p.published]
         weeks = None
-        if data.days:
+        partial = business_id in data.incomplete
+        if partial:
+            pass  # Posts between visits were missed, so any rate would be too low.
+        elif data.days:
             weeks = data.days / 7
         elif len(dated) >= 2 and (now - min(dated)).days >= 14:
             weeks = (now - min(dated)).days / 7
@@ -239,6 +311,7 @@ def activity(data: ProjectData) -> list[dict]:
             "business_id": business_id,
             "business_name": data.names.get(business_id, "Unknown"),
             "is_own": business_id == data.own_id,
+            "partial": partial,
             "count": len(posts),
             "analyzed": len(data.analysed(business_id)),
             "undated": len(posts) - len(dated),
@@ -290,15 +363,17 @@ def matrix(data: ProjectData, topics: list[dict], limit: int = 8) -> dict:
             "is_own": business_id == data.own_id,
             "analyzed": len(posts),
             "shares": [round(used[label_key(t)] / len(posts) * 100, 1) if posts else None for t in shown],
+            "counts": [used[label_key(t)] for t in shown],
         })
-    return {"topics": shown, "rows": rows}
+    return {"topics": shown, "rows": rows, "share_reliable": data.share_reliable}
 
 
 def changes(data: ProjectData, days: int) -> dict:
     """The last `days` against the same number of days before. `data` must hold all posts.
 
     A collection reads only the newest posts of a business. If none of them is older than
-    the earlier period, that period may be incomplete, so the business is left out.
+    the earlier period, that period may be incomplete, so the business is left out. So is
+    one whose posts are only partly known.
     """
     now = datetime.now(timezone.utc)
     middle, start = now - timedelta(days=days), now - timedelta(days=2 * days)
@@ -307,7 +382,7 @@ def changes(data: ProjectData, days: int) -> dict:
         dated = [p for p in data.by_business.get(business_id, []) if p.published]
         earlier = [p for p in dated if start <= p.published < middle]
         recent = [p for p in dated if p.published >= middle]
-        comparable = any(p.published < start for p in dated)
+        comparable = business_id not in data.incomplete and any(p.published < start for p in dated)
         if comparable and business_id != data.own_id:
             before += earlier
             after += recent
@@ -357,25 +432,48 @@ def coverage(data: ProjectData) -> dict:
     own_analysed = len(data.analysed(data.own_id))
     with_posts = [c for c in data.competitor_ids if data.by_business.get(c)]
     analysed = sum(1 for p in data.posts if p.analysis)
+    image_only = sum(1 for p in data.posts if not p.analysis and not p.text.strip())
     collected = max((p.collected for p in data.posts if p.collected), default=None)
 
     warnings = []
     if not data.own_id:
         warnings.append("Your own business is not set, so competitors cannot be compared with you.")
+    elif not own_posts and data.own_id in data.unchecked:
+        warnings.append("The posts of your own business could not be checked, so every topic looks like a gap.")
     elif not own_posts:
         warnings.append("No posts from your own business were found, so every topic looks like a gap.")
     elif own_analysed < 5:
         warnings.append(f"Only {own_analysed} of your own posts could be compared. Treat gaps as hints.")
-    silent = len(data.competitor_ids) - len(with_posts)
+    unchecked = [c for c in data.competitor_ids if c in data.unchecked]
+    glimpsed = [c for c in data.competitor_ids if c in data.limited - data.unchecked]
+    if glimpsed:
+        warnings.append(
+            f"Of {len(glimpsed)} of {len(data.competitor_ids)} competitors Google showed only the latest post, "
+            "so older posts are missing and posting rates are not given."
+        )
+    if unchecked:
+        warnings.append(
+            f"{len(unchecked)} of {len(data.competitor_ids)} competitors could not be checked in the last collection, "
+            "so it is unknown whether they posted."
+        )
+    silent = sum(1 for c in data.competitor_ids if c not in with_posts and c not in data.unchecked)
     if silent and data.competitor_ids:
         warnings.append(f"{silent} of {len(data.competitor_ids)} competitors have no posts in this period.")
     sizes = [len(data.by_business[c]) for c in with_posts]
-    if len(sizes) > 1 and max(sizes) >= 5 * min(sizes):
+    if not data.share_reliable:
+        warnings.append(
+            f"At least one business has fewer than {MIN_POSTS_FOR_SHARE} analysed posts, "
+            "so numbers of posts are shown instead of percentages."
+        )
+    elif len(sizes) > 1 and max(sizes) >= 5 * min(sizes):
         warnings.append(
             f"Posting is uneven ({min(sizes)} to {max(sizes)} posts per competitor), so shares are used instead of totals."
         )
-    if analysed < len(data.posts):
-        warnings.append(f"{len(data.posts) - analysed} of {len(data.posts)} posts have not been analysed yet.")
+    waiting = len(data.posts) - analysed - image_only
+    if waiting:
+        warnings.append(f"{waiting} of {len(data.posts)} posts have not been analysed yet.")
+    if image_only:
+        warnings.append(f"{image_only} of {len(data.posts)} posts are image only, so their topic is unknown.")
     if data.undated_left_out:
         warnings.append(f"{data.undated_left_out} posts have no known date and are left out of this period.")
     if collected and (datetime.now(timezone.utc) - collected).days > 30:
@@ -384,10 +482,13 @@ def coverage(data: ProjectData) -> dict:
         "days": data.days,
         "posts": len(data.posts),
         "posts_analyzed": analysed,
+        "posts_image_only": image_only,
         "own_posts": len(own_posts),
         "own_posts_analyzed": own_analysed,
         "competitors": len(data.competitor_ids),
         "competitors_with_posts": len(with_posts),
+        "competitors_limited": len(glimpsed),
+        "competitors_not_checked": len(unchecked),
         "last_collected_at": collected,
         "warnings": warnings,
     }

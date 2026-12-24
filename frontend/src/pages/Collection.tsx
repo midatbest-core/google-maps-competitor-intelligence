@@ -25,6 +25,7 @@ const BUSINESS: Record<string, [Tone, string]> = {
   SUCCESS: ['good', 'Collected'],
   PARTIAL_SUCCESS: ['warn', 'Partly collected'],
   NO_DATA: ['idle', 'Has no posts'],
+  NOT_CHECKED: ['warn', 'Could not check'],
   VERIFICATION_REQUIRED: ['paused', 'Blocked by Google'],
   ERROR: ['bad', 'Not collected'],
   FAILED: ['bad', 'Not collected'],
@@ -36,7 +37,7 @@ const REASONS: Record<string, string> = {
   PARTIAL: 'Some posts could not be read.',
   CAPTCHA: 'Google asked to confirm that a person is visiting. Resume later.',
   CONSENT_REQUIRED: 'Google showed its consent page instead of the business.',
-  LIMITED_VIEW: 'Google shows only a limited page without signing in, and it leaves out posts.',
+  LIMITED_VIEW: 'Google shows visitors who are not signed in one post at most, and showed none here. The business may still post.',
   RATE_LIMITED: 'Google is receiving too many requests. Resume in an hour or later.',
   PAGE_UNAVAILABLE: 'The page of this business could not be opened. It may have been removed.',
   NOT_A_PLACE: 'The link does not lead to a single business. Remove it and add the right link.',
@@ -139,7 +140,7 @@ function RunDetails({ runId, busy, onAct, onChanged }: { runId: string; busy: bo
       const total = r.total_competitors ?? r.competitors_attempted;
       const done = r.competitors_completed ?? 0;
       const rows = r.competitor_runs ?? [];
-      const left = rows.some(c => ['PENDING', 'VERIFICATION_REQUIRED', 'ERROR', 'FAILED', 'CANCELLED'].includes(c.status));
+      const left = rows.some(c => ['PENDING', 'NOT_CHECKED', 'VERIFICATION_REQUIRED', 'ERROR', 'FAILED', 'CANCELLED'].includes(c.status));
       const added = rows.reduce((sum, c) => sum + c.new_posts, 0);
       return (
         <section className="panel" aria-live="polite">
@@ -179,8 +180,10 @@ function RunDetails({ runId, busy, onAct, onChanged }: { runId: string; busy: bo
 }
 
 function BusinessRow({ row }: { row: ScrapeRunCompetitor }) {
-  const [tone, label] = BUSINESS[row.status] ?? ['idle', row.status];
-  const reason = row.reason_code && row.reason_code !== 'NO_POSTS' ? REASONS[row.reason_code] ?? row.error_message : null;
+  // One visible post is a good result, but never the whole picture.
+  const glimpse = row.status === 'SUCCESS' && row.reason_code === 'LIMITED_VIEW';
+  const [tone, label] = glimpse ? ['warn', 'Latest visible post only'] as [Tone, string] : BUSINESS[row.status] ?? ['idle', row.status];
+  const reason = glimpse ? 'Google hides older posts from visitors who are not signed in.' : row.reason_code && row.reason_code !== 'NO_POSTS' ? REASONS[row.reason_code] ?? row.error_message : null;
   const read = ['SUCCESS', 'PARTIAL_SUCCESS', 'NO_DATA'].includes(row.status);
   return (
     <tr>

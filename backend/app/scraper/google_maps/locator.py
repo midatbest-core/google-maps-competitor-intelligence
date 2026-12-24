@@ -54,12 +54,12 @@ class PostLocator:
             # Walk up to find the container
             container = owner_header.parent
             for _ in range(5):
-                if container and container.find(class_=lambda c: c and ("waIsr" in c or "SBD2Rc" in c)):
+                if container and container.find(class_=lambda c: c and "SBD2Rc" in c):
                     break
                 container = container.parent if container else None
             
             if container:
-                items = container.find_all("div", class_=lambda c: c and ("SBD2Rc" in c or "waIsr" in c))
+                items = container.find_all("div", class_=lambda c: c and "SBD2Rc" in c)
                 if items:
                     logger.debug(f"Strategy 4 (From the owner) found {len(items)} items")
                     return items

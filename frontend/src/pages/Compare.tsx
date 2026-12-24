@@ -34,7 +34,7 @@ export default function Compare() {
   const save = (a: Analytics) => downloadCsv(`comparison-${period === 'all' ? 'all' : `${period}-days`}.csv`, [
     ['Subject', 'Name', 'Competitors using it', 'Competitors compared', 'Competitor share %', 'Your share %', 'Difference in points', 'Competitor posts', 'Your posts', 'Evidence'],
     ...Object.values(SUBJECTS).flatMap(s => s.items(a).map(i => [
-      s.label, i.label, i.competitor_count, i.competitors_compared, i.competitor_share, i.own_share, i.gap_score, i.competitor_frequency, i.project_frequency, i.confidence,
+      s.label, i.label, i.competitor_count, i.competitors_compared, ...(i.share_reliable ? [i.competitor_share, i.own_share, i.gap_score] : [null, null, null]), i.competitor_frequency, i.project_frequency, i.confidence,
     ])),
   ]);
 
@@ -43,7 +43,7 @@ export default function Compare() {
   }
 
   return (
-    <Page title="Compare" about="Shares of each business's own posts, so one that posts a lot does not hide the others." actions={<>
+    <Page title="Compare" about="What each business posts about, compared so that one that posts a lot does not hide the others." actions={<>
       <Segmented label="Period" options={PERIODS} value={period} onChange={v => change('days', v)} />
       <button className="btn" disabled={!analytics.data} onClick={() => save(analytics.data!)}><Download size={15} aria-hidden />CSV</button>
     </>}>
@@ -57,7 +57,7 @@ export default function Compare() {
           {a.coverage.warnings.length > 0 && <Notice tone="warn"><ul>{a.coverage.warnings.map(w => <li key={w}>{w}</li>)}</ul></Notice>}
 
           <section className="panel">
-            <header><div><h2>{label}</h2><p>{about}</p></div><Legend /></header>
+            <header><div><h2>{label}</h2><p>{about}</p></div>{list[0]?.share_reliable && <Legend />}</header>
             <Segmented label="Compare by" value={subject} onChange={v => change('by', v)} options={Object.entries(SUBJECTS).map(([value, s]) => ({ value: value as Subject, label: s.label }))} />
             {list.length ? <>
               <ShareBars
@@ -73,7 +73,7 @@ export default function Compare() {
 
           {a.matrix.topics.length > 0 && (
             <section className="panel">
-              <header><div><h2>Side by side</h2><p>How much of each business's posts is about the most common topics.</p></div></header>
+              <header><div><h2>Side by side</h2><p>{a.matrix.share_reliable ? "How much of each business's posts is about the most common topics." : 'How many analysed posts of each business are about the most common topics.'}</p></div></header>
               <TopicMatrix matrix={a.matrix} />
             </section>
           )}

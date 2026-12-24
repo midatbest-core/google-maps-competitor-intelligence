@@ -63,7 +63,7 @@ class ScrapeRun(Base, TimestampMixin):
     def competitors_completed(self) -> int:
         if not self.competitor_runs:
             return (self.competitors_succeeded or 0) + (self.competitors_failed or 0)
-        return sum(1 for c in self.competitor_runs if c.status in ("SUCCESS", "NO_DATA", "FAILED", "ERROR", "VERIFICATION_REQUIRED"))
+        return sum(1 for c in self.competitor_runs if c.status in ("SUCCESS", "NO_DATA", "NOT_CHECKED", "FAILED", "ERROR", "VERIFICATION_REQUIRED"))
 
     @property
     def competitors_remaining(self) -> int:
@@ -114,13 +114,17 @@ class ScrapeRun(Base, TimestampMixin):
             return f"~{minutes} minutes remaining"
 
 
+# NOT_CHECKED is absent on purpose: the business was visited, but its posts are unknown.
+COLLECTED_STATUSES = ("SUCCESS", "NO_DATA")
+
+
 class ScrapeRunCompetitor(Base, TimestampMixin):
     __tablename__ = "scrape_run_competitors"
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=generate_uuid)
     scrape_run_id: Mapped[str] = mapped_column(ForeignKey("scrape_runs.id", ondelete="CASCADE"), nullable=False)
     business_id: Mapped[str] = mapped_column(ForeignKey("business_profiles.id", ondelete="CASCADE"), nullable=False)
-    status: Mapped[str] = mapped_column(String(50), default="PENDING") # PENDING, RUNNING, SUCCESS, NO_DATA, VERIFICATION_REQUIRED, ERROR
+    status: Mapped[str] = mapped_column(String(50), default="PENDING") # PENDING, RUNNING, SUCCESS, NO_DATA, NOT_CHECKED, VERIFICATION_REQUIRED, ERROR
     
     posts_discovered: Mapped[int] = mapped_column(Integer, default=0)
     new_posts: Mapped[int] = mapped_column(Integer, default=0)
@@ -145,6 +149,16 @@ class ScrapeRunCompetitor(Base, TimestampMixin):
     scrape_run = relationship("ScrapeRun", back_populates="competitor_runs")
     business = relationship("BusinessProfile")
     observations = relationship("ScrapeObservation", back_populates="scrape_run_competitor", cascade="all, delete-orphan")
+
+    @property
+    def is_incomplete(self) -> bool:
+        """Something about this business is missing from the run."""
+        return bool(
+            self.status not in COLLECTED_STATUSES
+            or self.reason_code == "LIMITED_VIEW"
+            or self.posts_failed
+            or self.review_status not in (None, "SUCCESS", "NO_DATA")
+        )
 
 class ScrapeObservation(Base, TimestampMixin):
     __tablename__ = "scrape_observations"

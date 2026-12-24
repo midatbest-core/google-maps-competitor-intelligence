@@ -167,6 +167,17 @@ class PostExtractor:
 
         return None
 
+    @staticmethod
+    def _is_cut_short(container: BeautifulSoup, text: Optional[str]) -> bool:
+        """Google ends a preview with an ellipsis, or offers a button that shows the rest."""
+        if not text:
+            return False
+        more = re.compile(r"^(see |read |show )?more$", re.I)
+        return bool(re.search(r"(…|\.\.\.)$", text)) or any(
+            more.match((b.get("aria-label") or b.get_text(" ", strip=True)).strip())
+            for b in container.find_all(lambda tag: tag.name == "button" or tag.get("role") == "button")
+        )
+
     # ----------------------------------------------------------------------- #
     # Call-to-action                                                            #
     # ----------------------------------------------------------------------- #
@@ -255,7 +266,7 @@ class PostExtractor:
             source_id=source_id,
             source_url=PostExtractor._extract_source_url(container),
             text_content=text_content,
-            text_truncated=bool(text_content and re.search(r"(…|\.\.\.)$", text_content)),
+            text_truncated=PostExtractor._is_cut_short(container, text_content),
             published_date=published[0] if published else None,
             published_precision=published[1] if published else None,
             cta_text=cta_text,
