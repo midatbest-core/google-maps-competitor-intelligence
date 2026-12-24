@@ -381,6 +381,43 @@ async def test_partial_data_is_labelled(page, outside):
     assert shown
 
 
+async def test_a_post_is_added_by_hand_and_deleted(page, outside):
+    await project_with_competitors(page)
+    await go(page, "Posts")
+    await button(page, "Add a post")
+    dialog = page.get_by_role("dialog")
+    await dialog.get_by_label("Published by").select_option(label="Cafe 2")
+    await dialog.get_by_label("Text of the post").fill("Weekend brunch from now on, every Sunday from nine.")
+    await dialog.get_by_label("Date").fill((datetime.now() - timedelta(days=1)).date().isoformat())
+    await picture(page, "add-post")
+    await page.set_viewport_size({"width": 375, "height": 760})
+    await picture(page, "phone-add-post")
+    await page.set_viewport_size({"width": 1280, "height": 860})
+    await send(page, "Add post", exact=True)
+    post = page.locator("article")
+    await expect(post).to_contain_text("Added by hand")
+    await run_worker()
+    await page.reload()
+    await expect(post).to_contain_text("Weekend brunch")
+    await picture(page, "posts-by-hand")
+    await check_small_screen(page)
+    await go(page, "Posts")
+
+    await button(page, "Add a post")
+    await dialog.get_by_label("Published by").select_option(label="Cafe 2")
+    await dialog.get_by_label("Text of the post").fill("weekend brunch from now on, every sunday from nine.")
+    await send(page, "Add post", exact=True)
+    await expect(dialog).to_contain_text("You have already added this post")
+    await page.keyboard.press("Escape")
+
+    await button(post, "Details")
+    await picture(page, "post-by-hand-dialog")
+    await button(dialog, "Delete")
+    await expect(dialog).to_contain_text("This cannot be undone")
+    await button(dialog, "Delete")
+    await expect(page.get_by_text("No posts yet")).to_be_visible()
+
+
 async def test_failures_are_explained(page, outside):
     outside.down = True
     await project_with_competitors(page)

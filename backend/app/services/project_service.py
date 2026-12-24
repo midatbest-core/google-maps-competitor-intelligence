@@ -11,6 +11,7 @@ from app.models.auth import Workspace
 from app.models.scrape import ScrapeRun
 from app.models.discovery import DiscoveryRun, DiscoveryCandidate
 from app.models.analysis import GeneratedContent
+from app.repositories.post_repo import visible_posts
 from app.models.post import Post
 from app.schemas.project import ProjectCreate, ProjectUpdate, ProjectSummaryResponse
 from sqlalchemy import delete, select, func, desc
@@ -102,7 +103,7 @@ class ProjectService:
         review_count = 0
         if business_ids:
             post_count = self.db.scalar(
-                select(func.count(Post.id)).where(Post.business_id.in_(business_ids))
+                select(func.count(Post.id)).where(Post.business_id.in_(business_ids), visible_posts(project.workspace_id))
             ) or 0
             from app.models.review import Review
             review_count = self.db.scalar(

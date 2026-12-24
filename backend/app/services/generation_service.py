@@ -2,7 +2,7 @@ import logging
 import json
 import asyncio
 from sqlalchemy.orm import Session
-from sqlalchemy import func, or_, update
+from sqlalchemy import case, func, or_, update
 from typing import Optional, List, Dict
 from datetime import datetime, timezone, timedelta
 import hashlib
@@ -20,6 +20,7 @@ from app.schemas.generation import GenerationRequest, RegenerateRequest, AIStruc
 from app.providers.ai.base import AIProvider
 from app.providers.embedding.base import EmbeddingProvider
 from app.prompts.generation_v1 import PROMPT_VERSION, IDEA_PROMPT_TEMPLATE, FULL_CONTENT_PROMPT_TEMPLATE, OPPORTUNITIES_PROMPT_TEMPLATE
+from app.repositories.post_repo import visible_posts
 from app.schemas.categories import spellings
 from app.services.insights import describe_share, shown_gap
 from app.services.similarity_service import SimilarityService
@@ -595,7 +596,9 @@ class GenerationService:
             request_context["authoritative_gap"] = gap
         elif context_type == "competitor_post":
             competitor_ids = [row.business_id for row in self.db.query(ProjectCompetitor).filter_by(project_id=project_id, is_active=True).all()]
-            post = self.db.query(Post).filter(Post.id == context_value, Post.business_id.in_(competitor_ids)).first()
+            post = self.db.query(Post).filter(
+                Post.id == context_value, Post.business_id.in_(competitor_ids), visible_posts(project.workspace_id)
+            ).first()
             if not post:
                 raise NotFoundError("The selected competitor post is unavailable for this project")
             filters = {"post_id": post.id}
@@ -617,7 +620,9 @@ class GenerationService:
             business_ids.append(project.own_business_id)
         query = self.db.query(Post, AIAnalysis, BusinessProfile.business_name).join(
             BusinessProfile, Post.business_id == BusinessProfile.id
-        ).outerjoin(AIAnalysis, latest_analysis()).filter(Post.business_id.in_(business_ids))
+        ).outerjoin(AIAnalysis, latest_analysis()).filter(
+            Post.business_id.in_(business_ids), visible_posts(project.workspace_id)
+        )
         if context_type == "competitor_post":
             query = query.filter(Post.id == filters["post_id"])
         elif context_type == "marketing_opportunity":
@@ -696,9 +701,9 @@ class GenerationService:
         sections.append("Competitor profiles: " + (", ".join(
             f"{c.business.business_name} ({c.business.category or 'category unavailable'})" for c in competitors if c.business
         ) or "No active tracked competitors."))
-        frequency_rows = self.db.query(Post.business_id, BusinessProfile.business_name, func.count(Post.id), func.max(Post.scraped_date)).join(
+        frequency_rows = self.db.query(Post.business_id, BusinessProfile.business_name, func.count(Post.id), func.max(case((Post.workspace_id.is_(None), Post.scraped_date)))).join(
             BusinessProfile, Post.business_id == BusinessProfile.id
-        ).filter(Post.business_id.in_(business_ids)).group_by(Post.business_id, BusinessProfile.business_name).all() if business_ids else []
+        ).filter(Post.business_id.in_(business_ids), visible_posts(project.workspace_id)).group_by(Post.business_id, BusinessProfile.business_name).all() if business_ids else []
         sections.append("Observed posting volume and latest collection: " + ("; ".join(
             f"{name}: {count} collected posts; latest scrape {latest.isoformat() if latest else 'date unavailable'}"
             for _, name, count, latest in frequency_rows
@@ -719,12 +724,13 @@ class GenerationService:
 
     def list_competitor_post_sources(self, project_id: str, limit: int = 50) -> list[dict]:
         self._verify_project(project_id)
+        workspace_id = self.db.query(Project.workspace_id).filter_by(id=project_id).scalar()
         competitors = self.db.query(ProjectCompetitor).filter_by(project_id=project_id, is_active=True).all()
         competitor_ids = [row.business_id for row in competitors]
         rows = self.db.query(Post, AIAnalysis, BusinessProfile.business_name).join(
             BusinessProfile, Post.business_id == BusinessProfile.id
         ).outerjoin(AIAnalysis, latest_analysis()).filter(
-            Post.business_id.in_(competitor_ids)
+            Post.business_id.in_(competitor_ids), visible_posts(workspace_id)
         ).order_by(Post.published_date.desc().nulls_last()).limit(min(max(limit, 1), 100)).all()
         return [{
             "id": post.id,

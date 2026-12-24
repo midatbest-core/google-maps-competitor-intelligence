@@ -194,6 +194,8 @@ export interface Post {
   published_date?: string | null;
   published_precision?: string | null;
   scraped_date: string;
+  /** Only this workspace sees it, and may delete it. */
+  added_by_hand: boolean;
   analysis?: {
     topic?: string | null;
     keywords: string[];
@@ -221,6 +223,9 @@ export interface SimilarPosts {
 export type Params = Record<string, string | number | boolean | undefined>;
 export const getProjectPosts = (projectId: string, params?: Params) => api.get<Paged<Post>>(`/projects/${projectId}/posts`, { params });
 export const getProjectPost = (projectId: string, postId: string) => api.get<Post>(`/projects/${projectId}/posts/${postId}`);
+export const addPost = (projectId: string, data: { business_id: string; text: string; published_date: string | null }) =>
+  api.post<Post>(`/projects/${projectId}/posts`, data);
+export const deletePost = (projectId: string, postId: string) => api.delete(`/projects/${projectId}/posts/${postId}`);
 export const getSimilarPosts = (projectId: string, postId: string) => api.get<SimilarPosts>(`/projects/${projectId}/posts/${postId}/similar`);
 export const analyzeRemainingPosts = (projectId: string) => api.post<{ queued: number }>(`/projects/${projectId}/analysis`);
 

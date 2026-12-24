@@ -80,7 +80,7 @@ docker-compose up --build
 
 1. **Discovery** searches the official Google Places API (New) around a location and checks distance, duplicates and closed businesses.
 2. **Competitors** are chosen from the results or added by Google Maps link. One business can be marked as your own.
-3. **Collection** reads the public updates of the chosen businesses, one at a time. A blocked or unreadable page is reported as a failure, never as "no posts". Without signing in, Google often shows only the latest post of a business; that post is kept and the result is marked as partial. Runs can be paused, resumed and cancelled, and continue after a crash.
+3. **Collection** reads the public updates of the chosen businesses, one at a time. A blocked or unreadable page is reported as a failure, never as "no posts". Without signing in, Google often shows only the latest post of a business; that post is kept and the result is marked as partial. Posts you copied yourself can be added by hand; only your workspace sees them. Runs can be paused, resumed and cancelled, and continue after a crash.
 4. **Intelligence** compares the share of posts per topic, so a busy competitor does not distort the picture. When a business has fewer than three analysed posts, numbers of posts are shown instead of percentages, and no posting rate is given for businesses that were only partly visible. Reports must cite collected posts or reviews. Statements without a valid source are removed.
 5. **Content** drafts use these findings. Prices, discounts and promises you did not provide are pointed out before you publish.
 

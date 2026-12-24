@@ -21,6 +21,7 @@ from app.models.post import Post
 from app.models.profile import BusinessProfile
 from app.models.project import Project
 from app.models.scrape import COLLECTED_STATUSES, ScrapeRun, ScrapeRunCompetitor
+from app.repositories.post_repo import visible_posts
 from app.schemas.categories import as_read
 from app.services.business_matching import normalize_text
 
@@ -81,7 +82,6 @@ class PostRecord:
     text: str
     published: Optional[datetime]
     precision: Optional[str]
-    collected: Optional[datetime]
     url: Optional[str]
     analysis: Optional[AnalysisFacts]
 
@@ -100,6 +100,9 @@ class ProjectData:
     # where it showed nothing, so that it is unknown whether they post.
     limited: set[str] = field(default_factory=set)
     unchecked: set[str] = field(default_factory=set)
+    # Businesses with posts somebody chose to add by hand.
+    by_hand: set[str] = field(default_factory=set)
+    last_collected: Optional[datetime] = None
 
     def analysed(self, business_id: Optional[str]) -> list[PostRecord]:
         return [p for p in self.by_business.get(business_id, []) if p.analysis]
@@ -107,7 +110,7 @@ class ProjectData:
     @property
     def incomplete(self) -> set[str]:
         """Businesses whose posts are only partly known, so their rhythm cannot be told."""
-        return self.limited
+        return self.limited | self.by_hand
 
     @property
     def share_reliable(self) -> bool:
@@ -128,7 +131,8 @@ def load_project_data(db: Session, project: Project, days: Optional[int] = None)
     ids = competitor_ids + ([project.own_business_id] if project.own_business_id else [])
     names = dict(db.query(BusinessProfile.id, BusinessProfile.business_name).filter(BusinessProfile.id.in_(ids)).all())
 
-    wanted, undated = [Post.business_id.in_(ids)], 0
+    wanted, undated = [Post.business_id.in_(ids), visible_posts(project.workspace_id)], 0
+    by_hand = {b for b, in db.query(Post.business_id).filter(*wanted, Post.workspace_id.isnot(None)).distinct()}
     if days:
         undated = db.query(func.count(Post.id)).filter(*wanted, Post.published_date.is_(None)).scalar()
         wanted.append(Post.published_date >= datetime.now(timezone.utc) - timedelta(days=days))
@@ -137,11 +141,11 @@ def load_project_data(db: Session, project: Project, days: Optional[int] = None)
     posts = [
         PostRecord(
             row.id, row.business_id, row.text_content or "", aware(row.published_date), row.published_precision,
-            aware(row.scraped_date), row.source_url, analyses.get(row.id),
+            row.source_url, analyses.get(row.id),
         )
         for row in db.query(
             Post.id, Post.business_id, Post.text_content, Post.published_date, Post.published_precision,
-            Post.scraped_date, Post.source_url,
+            Post.source_url,
         ).filter(*wanted)
     ]
     oldest = datetime.min.replace(tzinfo=timezone.utc)
@@ -149,7 +153,10 @@ def load_project_data(db: Session, project: Project, days: Optional[int] = None)
     limited, unchecked = _limited_businesses(db, project.id, ids)
     data = ProjectData(
         project, project.own_business_id, competitor_ids, names, posts, days, undated,
-        limited=limited, unchecked=unchecked,
+        limited=limited, unchecked=unchecked, by_hand=by_hand,
+        last_collected=aware(
+            db.query(func.max(Post.scraped_date)).filter(*wanted, Post.workspace_id.is_(None)).scalar()
+        ),
     )
     for post in posts:
         data.by_business.setdefault(post.business_id, []).append(post)
@@ -455,7 +462,7 @@ def coverage(data: ProjectData) -> dict:
     with_posts = [c for c in data.competitor_ids if data.by_business.get(c)]
     analysed = sum(1 for p in data.posts if p.analysis)
     image_only = sum(1 for p in data.posts if not p.analysis and not p.text.strip())
-    collected = max((p.collected for p in data.posts if p.collected), default=None)
+    collected = data.last_collected
 
     warnings = []
     if not data.own_id:
@@ -477,6 +484,12 @@ def coverage(data: ProjectData) -> dict:
         warnings.append(
             f"{len(unchecked)} of {len(data.competitor_ids)} competitors could not be checked in the last collection, "
             "so it is unknown whether they posted."
+        )
+    if data.by_hand:
+        warnings.append(
+            f"Posts of {len(data.by_hand)} businesses were added by hand, so posting rates are not given for them."
+            if len(data.by_hand) > 1
+            else "Posts of 1 business were added by hand, so its posting rate is not given."
         )
     silent = sum(1 for c in data.competitor_ids if c not in with_posts and c not in data.unchecked)
     if silent and data.competitor_ids:

@@ -13,6 +13,7 @@ from app.providers.ai.base import AIProvider
 from app.providers.embedding.base import EmbeddingProvider
 from app.prompts.analysis_v1 import ANALYSIS_PROMPT_VERSION, ANALYSIS_SYSTEM_PROMPT, build_analysis_prompt
 from app.repositories.analysis_repo import AnalysisRepository, EmbeddingRepository
+from app.repositories.post_repo import visible_posts
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +31,8 @@ class AnalysisService:
             return
         from app.models.project import Project
         from app.models.competitor import ProjectCompetitor
+        if post.workspace_id not in (None, self.workspace.id):
+            raise NotFoundError("Not authorized to access this post")
         # Check if the post's business is in any project of the current workspace
         own_project = self.db.query(Project).filter(Project.own_business_id == post.business_id, Project.workspace_id == self.workspace.id).first()
         comp_project = self.db.query(Project).join(ProjectCompetitor, Project.id == ProjectCompetitor.project_id).filter(ProjectCompetitor.business_id == post.business_id, Project.workspace_id == self.workspace.id).first()
@@ -57,6 +60,8 @@ class AnalysisService:
             .join(Post, Post.id == AIAnalysis.post_id)
             .filter(
                 Post.business_id.in_(businesses),
+                # The analysis of a collected post is shared, so nothing private may shape it.
+                visible_posts(post.workspace_id),
                 AIAnalysis.topic.isnot(None),
                 AIAnalysis.provider == self.ai.provider_name,
             )

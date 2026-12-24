@@ -8,6 +8,7 @@ import hashlib
 
 from app.models.post import Post, PostMedia
 from app.models.scrape import ScrapeRunCompetitor, ScrapeObservation
+from app.repositories.post_repo import visible_posts
 from app.scraper.google_maps.dates import is_more_precise
 from app.scraper.schemas import NormalizedPost
 from app.core.storage import StorageProvider
@@ -36,10 +37,12 @@ class IngestionService:
         self.media_downloader = media_downloader
 
     def _find_canonical_post(self, business_id: str, post_data: NormalizedPost) -> Optional[Post]:
+        # Only among collected posts: a private copy must not swallow the shared post.
         # Priority 1: source_id
         if post_data.source_id:
             post = self.db.query(Post).filter(
                 Post.business_id == business_id,
+                visible_posts(None),
                 Post.source_identifier == post_data.source_id
             ).first()
             if post:
@@ -49,6 +52,7 @@ class IngestionService:
         if post_data.source_url:
             post = self.db.query(Post).filter(
                 Post.business_id == business_id,
+                visible_posts(None),
                 Post.source_url == post_data.source_url
             ).first()
             if post:
@@ -58,6 +62,7 @@ class IngestionService:
         if post_data.fingerprint:
             post = self.db.query(Post).filter(
                 Post.business_id == business_id,
+                visible_posts(None),
                 Post.fingerprint == post_data.fingerprint
             ).first()
             if post:
@@ -68,6 +73,7 @@ class IngestionService:
             norm_incoming = " ".join(post_data.text_content.lower().split())
             existing_posts = self.db.query(Post).filter(
                 Post.business_id == business_id,
+                visible_posts(None),
                 Post.text_content.isnot(None)
             ).all()
             for ep in existing_posts:

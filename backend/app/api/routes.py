@@ -24,7 +24,7 @@ from app.providers.ai.factory import get_ai_provider
 from app.schemas.analytics import AnalyticsSummaryResponse, ChangesResponse
 from app.schemas.analysis import IntelligenceReportResponse
 from app.schemas.competitor import CompetitorCreate, CompetitorResponse
-from app.schemas.post import PostListResponse, PostResponse, SimilarPostsResponse
+from app.schemas.post import ManualPostCreate, PostListResponse, PostResponse, SimilarPostsResponse
 from app.schemas.review import ReviewIntelligenceResponse, ReviewListResponse
 from app.schemas.project import (
     ProjectCreate,
@@ -224,6 +224,24 @@ def get_project_posts(
         date_to=date_to,
         has_analysis=has_analysis
     )
+
+@project_router.post("/{project_id}/posts", response_model=PostResponse, status_code=status.HTTP_201_CREATED)
+async def add_post(project_id: str, payload: ManualPostCreate, service: PostService = Depends(get_post_service)):
+    post = await run_in_threadpool(service.add_post, project_id, payload)
+    try:
+        pool = await get_redis_pool()
+        try:
+            await pool.enqueue_job("intelligence_job", post["id"])
+        finally:
+            await pool.close()
+    except Exception as e:
+        # The post is saved. It shows as not analysed yet, with a button to try again.
+        logger.error(f"Could not queue the analysis of post {post['id']}: {e}")
+    return post
+
+@project_router.delete("/{project_id}/posts/{post_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_post(project_id: str, post_id: str, service: PostService = Depends(get_post_service)):
+    service.delete_post(project_id, post_id)
 
 @project_router.get("/{project_id}/posts/{post_id}", response_model=PostResponse)
 def get_project_post(project_id: str, post_id: str, service: PostService = Depends(get_post_service)):

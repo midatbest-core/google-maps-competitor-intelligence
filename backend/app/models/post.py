@@ -26,6 +26,13 @@ class Post(Base, TimestampMixin):
     # Metadata extracted natively during scraping (not AI)
     cta_link: Mapped[str | None] = mapped_column(String(1024))
     fingerprint: Mapped[str] = mapped_column(String(255), index=True, nullable=False)
+    # Collected posts are shared by all workspaces and have none. A post added by hand belongs
+    # to one workspace. Read posts through visible_posts() so that it stays there.
+    workspace_id: Mapped[str | None] = mapped_column(ForeignKey("workspaces.id", ondelete="CASCADE"), index=True)
+
+    @property
+    def added_by_hand(self) -> bool:
+        return self.workspace_id is not None
 
     business = relationship("BusinessProfile")
     media = relationship("PostMedia", back_populates="post", cascade="all, delete-orphan")

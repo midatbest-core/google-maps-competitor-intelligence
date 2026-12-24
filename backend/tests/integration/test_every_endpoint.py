@@ -19,6 +19,7 @@ BODIES = {
     ("post", "/projects/{project_id}/content/generate"): {"generation_type": "FULL"},
     ("post", "/projects/{project_id}/content/{content_id}/regenerate"): {},
     ("patch", "/projects/{project_id}"): {"name": "Taken over"},
+    ("post", "/projects/{project_id}/posts"): {"business_id": "x", "text": "X"},
 }
 
 
