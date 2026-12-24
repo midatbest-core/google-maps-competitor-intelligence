@@ -35,7 +35,7 @@ services:
       - "8000:8000"
     environment:
       - APP_ENV=${APP_ENV:-production}
-      - SECRET_KEY=${SECRET_KEY}
+      - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY in .env}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-password}@db:5432/${POSTGRES_DB:-comp_intel}
       - REDIS_URL=redis://redis:6379/0
       - AI_PROVIDER=${AI_PROVIDER:-gemini}
@@ -48,7 +48,7 @@ services:
       - GOOGLE_PLACES_API_KEY=${GOOGLE_PLACES_API_KEY:-}
       - GOOGLE_PLACES_TIMEOUT_SECONDS=${GOOGLE_PLACES_TIMEOUT_SECONDS:-20}
       - GOOGLE_PLACES_MAX_SEARCH_PAGES=${GOOGLE_PLACES_MAX_SEARCH_PAGES:-3}
-      - CORS_ORIGINS=${CORS_ORIGINS}
+      - CORS_ORIGINS=${CORS_ORIGINS:?set CORS_ORIGINS in .env}
     depends_on:
       db:
         condition: service_healthy
@@ -62,7 +62,7 @@ services:
       dockerfile: backend/Dockerfile
     environment:
       - APP_ENV=${APP_ENV:-production}
-      - SECRET_KEY=${SECRET_KEY}
+      - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY in .env}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-password}@db:5432/${POSTGRES_DB:-comp_intel}
       - REDIS_URL=redis://redis:6379/0
       - AI_PROVIDER=${AI_PROVIDER:-gemini}
@@ -75,7 +75,7 @@ services:
       - GOOGLE_PLACES_API_KEY=${GOOGLE_PLACES_API_KEY:-}
       - GOOGLE_PLACES_TIMEOUT_SECONDS=${GOOGLE_PLACES_TIMEOUT_SECONDS:-20}
       - GOOGLE_PLACES_MAX_SEARCH_PAGES=${GOOGLE_PLACES_MAX_SEARCH_PAGES:-3}
-      - CORS_ORIGINS=${CORS_ORIGINS}
+      - CORS_ORIGINS=${CORS_ORIGINS:?set CORS_ORIGINS in .env}
     depends_on:
       db:
         condition: service_healthy

@@ -21,8 +21,37 @@ ANALYSIS_RETRY_SECONDS: int = 60  # Grows with every attempt
 # One browser per worker process: runs take turns, other jobs continue beside them.
 _collecting = False
 
+async def wait_for_migrations(timeout: float = 600, pause: float = 5) -> None:
+    """The API migrates the database when it starts. A worker deployed with it may be faster."""
+    from pathlib import Path
+    from alembic.config import Config
+    from alembic.runtime.migration import MigrationContext
+    from alembic.script import ScriptDirectory
+    from app.core.database import engine
+
+    config = Config()
+    config.set_main_option("script_location", str(Path(__file__).resolve().parents[2] / "alembic"))
+    script = ScriptDirectory.from_config(config)
+    newest = script.get_current_head()
+    older = {revision.revision for revision in script.walk_revisions()} - {newest}
+
+    def missing() -> bool:
+        with engine.connect() as connection:
+            current = MigrationContext.configure(connection).get_current_revision()
+        # A revision this code does not know comes from a newer version, which only adds things.
+        return current is None or current in older
+
+    deadline = asyncio.get_running_loop().time() + timeout
+    while await asyncio.to_thread(missing):
+        if asyncio.get_running_loop().time() >= deadline:
+            raise RuntimeError("The database was not migrated. Run: alembic upgrade head")
+        logger.info("Waiting for the database migrations...")
+        await asyncio.sleep(pause)
+
+
 async def startup(ctx):
     logger.info("Worker starting up...")
+    await wait_for_migrations()
     from app.scraper.factory import get_post_source
     adapter = get_post_source()
     if adapter:

@@ -1,7 +1,7 @@
 import os
 from logging.config import fileConfig
 from sqlalchemy import engine_from_config
-from sqlalchemy import pool
+from sqlalchemy import pool, text
 from alembic import context
 from dotenv import load_dotenv
 
@@ -53,6 +53,9 @@ def run_migrations_online() -> None:
             connection=connection, target_metadata=target_metadata
         )
         with context.begin_transaction():
+            if connection.dialect.name == "postgresql":
+                # Two services that start together must not migrate at the same time.
+                connection.execute(text("SELECT pg_advisory_xact_lock(7203118)"))
             context.run_migrations()
 
 if context.is_offline_mode():

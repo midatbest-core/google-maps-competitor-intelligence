@@ -1,0 +1,15 @@
+.git
+**/.env
+**/node_modules
+**/__pycache__
+**/.pytest_cache
+**/venv
+frontend
+qa_audit
+docs
+*.md
+backend/data
+backend/media
+backend/.scraper_profiles
+
+.github

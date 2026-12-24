@@ -1,0 +1,13 @@
+# Used by the checks on GitHub on top of docker-compose.yml.
+x-limits: &limits
+  mem_limit: 512m  # what Render's small instances have
+  memswap_limit: 512m
+  extra_hosts:
+    - "places.googleapis.com:127.0.0.1"
+    - "generativelanguage.googleapis.com:127.0.0.1"
+    - "www.google.com:127.0.0.1"
+    - "maps.google.com:127.0.0.1"
+
+services:
+  api: *limits
+  worker: *limits
