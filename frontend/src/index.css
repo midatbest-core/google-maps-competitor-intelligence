@@ -298,7 +298,7 @@ details[open] > summary { margin-bottom: 8px; }
   .studio { grid-template-columns: minmax(0, 1fr); }
   .studio > form { position: static; }
   .shares li { grid-template-columns: minmax(0, 1fr); }
-  .btn { min-height: 44px; }
+  .btn { min-height: 44px; max-width: 100%; white-space: normal; }
   .btn.icon { width: 44px; }
   .btn.small, .segmented button { min-height: 40px; }
   .btn.small.icon { width: 40px; }

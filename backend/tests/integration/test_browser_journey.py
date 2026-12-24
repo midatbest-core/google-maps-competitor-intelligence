@@ -327,8 +327,11 @@ async def check_small_screen(page):
         await page.goto(project + path)
         await expect(page.locator("h1")).to_be_visible()
         await expect(page.locator(".skeleton")).to_have_count(0)
+        # Phones differ in their system font, so there must be room for a wide one.
+        font = await page.add_style_tag(content="* { font-family: Verdana, 'DejaVu Sans', sans-serif !important }")
         wide = await page.evaluate("document.documentElement.scrollWidth - innerWidth")
         assert wide <= 0, f"{path} is {wide}px wider than the screen"
+        await font.evaluate("e => e.remove()")
         unnamed = await page.evaluate("""[...document.querySelectorAll('button, a, input, select, textarea')].filter(e =>
             e.checkVisibility({visibilityProperty: true}) && !(e.innerText?.trim() || e.ariaLabel || e.title || e.labels?.length)).map(e => e.outerHTML)""")
         assert unnamed == [], path

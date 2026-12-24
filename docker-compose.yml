@@ -3,6 +3,7 @@ version: '3.8'
 services:
   db:
     image: ankane/pgvector:latest
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
@@ -19,6 +20,7 @@ services:
   
   redis:
     image: redis:alpine
+    restart: unless-stopped
     ports:
       - "6379:6379"
     healthcheck:
@@ -31,6 +33,7 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+    restart: unless-stopped
     ports:
       - "8000:8000"
     environment:
@@ -56,10 +59,12 @@ services:
         condition: service_healthy
     command: sh -c "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
 
+  # The worker ends when it loses Redis, and has to be started again.
   worker:
     build:
       context: .
       dockerfile: backend/Dockerfile
+    restart: unless-stopped
     environment:
       - APP_ENV=${APP_ENV:-production}
       - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY in .env}
