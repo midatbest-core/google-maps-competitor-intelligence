@@ -57,6 +57,9 @@ export const updateProject = (id: string, data: { name?: string; description?: s
 export const deleteProject = (id: string) => api.delete(`/projects/${id}`);
 export const getProjectSummary = (id: string) => api.get<ProjectSummary>(`/projects/${id}/summary`);
 
+/** Collections, analysis and drafts wait while the background worker is away. */
+export const getWorker = () => api.get<{ worker: 'running' | 'not running' }>('/health/worker');
+
 // --- Competitors ------------------------------------------------------------
 
 export interface BusinessProfile {

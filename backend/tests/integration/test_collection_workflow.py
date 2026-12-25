@@ -297,7 +297,7 @@ async def test_search_choose_collect_through_http(api, monkeypatch):
     project_id = (await api.post("/projects", json={"name": "Cafe"})).json()["id"]
     response = await api.post(f"/projects/{project_id}/discovery", json={"query": "cafe", "location": "Pune", "radius": 5})
     assert response.status_code == 201, response.text
-    await run_worker()
+    # No worker has run yet: a search must not depend on one.
     run = (await api.get(f"/projects/{project_id}/discovery-runs/{response.json()['id']}")).json()
     assert (run["status"], run["outside_radius"]) == ("SUCCESS", 1), run
 
@@ -315,3 +315,40 @@ async def test_search_choose_collect_through_http(api, monkeypatch):
     posts = (await api.get(f"/projects/{project_id}/posts")).json()
     assert posts["total"] == 4
     assert (await get_run(api, run_id))["status"] == "SUCCESS"
+
+
+async def test_search_that_never_ran_is_closed_when_the_page_asks(api):
+    """Without a worker nothing else would close it, and the page would say "Searching" forever."""
+    from datetime import datetime, timedelta, timezone
+
+    from app.core.database import SessionLocal
+    from app.models.discovery import DiscoveryRun
+
+    project_id = (await api.post("/projects", json={"name": "Cafe"})).json()["id"]
+    with SessionLocal() as db:
+        old = datetime.now(timezone.utc) - timedelta(minutes=6)
+        db.add(DiscoveryRun(project_id=project_id, status="QUEUED", query="old", created_at=old, updated_at=old))
+        db.add(DiscoveryRun(project_id=project_id, status="QUEUED", query="new"))
+        db.commit()
+    runs = (await api.get(f"/projects/{project_id}/discovery-runs")).json()
+    assert {r["query"]: r["status"] for r in runs} == {"old": "FAILED", "new": "QUEUED"}
+
+
+async def test_worker_health_tells_whether_a_worker_is_alive(api):
+    import asyncio
+
+    from app.core.arq import get_redis_pool
+    from app.workers.main import WORKER_ALIVE_KEY, show_sign_of_life
+
+    pool = await get_redis_pool()
+    try:
+        await pool.delete(WORKER_ALIVE_KEY)
+        assert (await api.get("/health/worker")).json() == {"worker": "not running"}
+        sign = asyncio.create_task(show_sign_of_life(pool))
+        await asyncio.sleep(0.5)
+        sign.cancel()
+        assert (await api.get("/health/worker")).json() == {"worker": "running"}
+        assert 0 < await pool.ttl(WORKER_ALIVE_KEY) <= 90
+        await pool.delete(WORKER_ALIVE_KEY)
+    finally:
+        await pool.close()

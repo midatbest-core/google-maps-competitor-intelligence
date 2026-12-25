@@ -9,7 +9,7 @@ from .helpers import ScriptedPosts, make_project, run_worker
 pytestmark = pytest.mark.asyncio
 
 # Signing out only discards the token in the browser, so it needs none here.
-PUBLIC = {"/health", "/ready", "/", "/auth/login", "/auth/logout", "/auth/register", "/auth/demo-login",
+PUBLIC = {"/health", "/health/worker", "/ready", "/", "/auth/login", "/auth/logout", "/auth/register", "/auth/demo-login",
           "/auth/demo-status"}
 BODIES = {
     ("post", "/projects"): {"name": "X"},

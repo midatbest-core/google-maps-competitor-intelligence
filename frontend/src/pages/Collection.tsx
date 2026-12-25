@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Play, RefreshCw, Square, Trash2 } from 'lucide-react';
-import { ACTIVE_RUN, cancelScrapeRun, deleteScrapeRun, getScrapeRun, getScrapeRuns, resumeScrapeRun, startScrape, type ScrapeRun, type ScrapeRunCompetitor } from '../api';
+import { ACTIVE_RUN, cancelScrapeRun, deleteScrapeRun, getScrapeRun, getScrapeRuns, getWorker, resumeScrapeRun, startScrape, type ScrapeRun, type ScrapeRunCompetitor } from '../api';
 import { useProject } from '../components/AppLayout';
 import { Confirm, Empty, Loaded, Notice, Page, Status, type Tone } from '../components/ui';
 import { useToast } from '../context/ToastContext';
@@ -53,6 +53,7 @@ export default function Collection() {
   const { projectId, summary, reload } = useProject();
   const { showToast } = useToast();
   const runs = useLoad(() => getScrapeRuns(projectId), projectId);
+  const worker = useLoad(getWorker, 'worker', () => 30_000);
   const [chosen, setChosen] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [deleting, setDeleting] = useState<ScrapeRun | null>(null);
@@ -81,6 +82,9 @@ export default function Collection() {
     <Page title="Collection" about="Reads the public Google Maps updates of your competitors, one business at a time. Posts already known are not stored twice." actions={start}>
       {!summary.competitor_count && (
         <Notice tone="warn" title="There is no business to collect" action={<Link className="btn small" to="../competitors/find">Find competitors</Link>}>Follow at least one business first.</Notice>
+      )}
+      {worker.data?.worker === 'not running' && (
+        <Notice tone="warn" title="The background worker is not running">Collections, analysis and drafts wait until it is back. Start it on the server.</Notice>
       )}
       <Loaded from={runs}>{items => items.length === 0 ? (
         <Empty icon={RefreshCw} title="Nothing collected yet">

@@ -30,7 +30,7 @@ from app.services.business_matching import (
 logger = logging.getLogger(__name__)
 
 IN_ROSTER = ("SELECTED", "ALREADY_COMPETITOR")
-STALE_AFTER = timedelta(minutes=15)
+STALE_AFTER = timedelta(minutes=5)  # A search takes seconds
 RANK_WEIGHT = 0.7
 
 
@@ -73,6 +73,7 @@ class DiscoveryService:
 
     def get_runs_for_project(self, project_id: str) -> List[DiscoveryRun]:
         self._verify_project(project_id)
+        self.fail_stale_runs(self.db)  # Also without a worker, or the page would wait forever.
         return (
             self.db.query(DiscoveryRun)
             .filter_by(project_id=project_id)

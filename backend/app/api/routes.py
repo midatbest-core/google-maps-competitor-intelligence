@@ -71,6 +71,20 @@ async def ready_check(db: Session = Depends(get_db)):
 
     return {"status": "ready"}
 
+@health_router.get("/health/worker")
+async def worker_check():
+    """Whether the background worker showed a sign of life in the last 90 seconds."""
+    from app.workers.main import WORKER_ALIVE_KEY
+    try:
+        pool = await get_redis_pool()
+        try:
+            alive = await pool.exists(WORKER_ALIVE_KEY)
+        finally:
+            await pool.close()
+    except Exception:
+        raise HTTPException(status_code=503, detail="Redis not ready")
+    return {"worker": "running" if alive else "not running"}
+
 @project_router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 def create_project(project: ProjectCreate, service: ProjectService = Depends(get_project_service)):
     return service.create_project(project)

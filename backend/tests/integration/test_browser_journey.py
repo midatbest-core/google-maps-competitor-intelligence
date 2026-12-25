@@ -224,8 +224,6 @@ async def project_with_competitors(page):
     await page.get_by_label("Type of business").fill("cafe")
     await page.get_by_label("Near").fill("Pune")
     await send(page, "Search", exact=True)
-    await expect(page.get_by_text("Searching for")).to_be_visible()
-    await run_worker()
     await expect(page.get_by_role("link", name="Cafe 3")).to_be_visible(timeout=10_000)
     await page.get_by_label("Select all").check()
     await picture(page, "find")
@@ -425,6 +423,7 @@ async def test_failures_are_explained(page, outside):
     outside.down = True
     await project_with_competitors(page)
     await go(page, "Collection")
+    await expect(page.get_by_text("The background worker is not running")).to_be_visible()
     await button(page, "Collect posts now")
     await expect(page.get_by_role("button", name="Collection is running")).to_be_disabled()
     await button(page, "Cancel", exact=True)

@@ -1,4 +1,3 @@
-import logging
 from typing import List, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query, status
@@ -6,7 +5,6 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from app.api.dependencies import get_discovery_service
-from app.core.arq import get_redis_pool
 from app.schemas.competitor import CompetitorResponse
 from app.schemas.discovery import (
     DirectCompetitorCreate,
@@ -17,8 +15,6 @@ from app.schemas.discovery import (
 from app.services.discovery_service import DiscoveryService
 from app.workers.main import discovery_job
 
-logger = logging.getLogger(__name__)
-
 # Services raise DomainError subclasses, which main.py turns into 404, 409 or 422.
 discovery_router = APIRouter(prefix="/projects/{project_id}", tags=["discovery"])
 
@@ -27,21 +23,13 @@ class BulkCandidateAction(BaseModel):
     candidate_ids: List[str] = Field(min_length=1, max_length=500)
 
 
-async def _start(run_id: str, background_tasks: BackgroundTasks) -> None:
-    """Queue the search, or run it in this process when the queue is down.
+def _start(run_id: str, background_tasks: BackgroundTasks) -> None:
+    """Search in this process, right after the answer is sent.
 
-    A search is one or two short API calls, so running it here is safe, and
-    execute_discovery claims the run so it can never be searched twice.
+    A search is a few short API calls, so it must not depend on the worker, which may be
+    busy or down. execute_discovery claims the run, so it can never be searched twice.
     """
-    try:
-        pool = await get_redis_pool()
-        try:
-            await pool.enqueue_job("discovery_job", run_id)
-        finally:
-            await pool.close()
-    except Exception as exc:
-        logger.warning("Queue unavailable, running discovery %s in the API process: %s", run_id, exc)
-        background_tasks.add_task(discovery_job, None, run_id)
+    background_tasks.add_task(discovery_job, None, run_id)
 
 
 @discovery_router.post("/discovery", response_model=DiscoveryRunResponse, status_code=status.HTTP_201_CREATED)
@@ -52,7 +40,7 @@ async def start_discovery(
     service: DiscoveryService = Depends(get_discovery_service),
 ):
     run = await run_in_threadpool(service.create_discovery_run, project_id, payload)
-    await _start(run.id, background_tasks)
+    _start(run.id, background_tasks)
     return run
 
 
@@ -74,7 +62,7 @@ async def resume_discovery(
     service: DiscoveryService = Depends(get_discovery_service),
 ):
     run = await run_in_threadpool(service.resume_discovery, project_id, run_id)
-    await _start(run.id, background_tasks)
+    _start(run.id, background_tasks)
     return run
 
 

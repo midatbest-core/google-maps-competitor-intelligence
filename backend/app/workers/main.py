@@ -16,6 +16,7 @@ MAX_RETRIES_PER_BUSINESS: int = 1   # Controlled retries for transient failures
 RETRY_DELAY_SECONDS: float = 2.0
 ABANDONED_AFTER_SECONDS: int = 120  # Heartbeats arrive every 15 seconds while a worker is alive
 BROWSER_BUSY_RETRY_SECONDS: int = 15
+WORKER_ALIVE_KEY = "mapsintel:worker-alive"
 ANALYSIS_RETRY_SECONDS: int = 60  # Grows with every attempt
 
 # One browser per worker process: runs take turns, other jobs continue beside them.
@@ -49,6 +50,16 @@ async def wait_for_migrations(timeout: float = 600, pause: float = 5) -> None:
         await asyncio.sleep(pause)
 
 
+async def show_sign_of_life(redis) -> None:
+    """Lets /health/worker tell whether a worker is alive."""
+    while True:
+        try:
+            await redis.set(WORKER_ALIVE_KEY, "1", ex=90)
+        except Exception as exc:
+            logger.warning("Sign of life not sent: %s", exc)
+        await asyncio.sleep(20)
+
+
 async def startup(ctx):
     logger.info("Worker starting up...")
     await wait_for_migrations()
@@ -56,9 +67,12 @@ async def startup(ctx):
     adapter = get_post_source()
     if adapter:
         ctx['scraper_adapter'] = adapter
+    ctx['sign_of_life'] = asyncio.create_task(show_sign_of_life(ctx['redis']))
 
 async def shutdown(ctx):
     logger.info("Worker shutting down...")
+    if ctx.get('sign_of_life'):
+        ctx['sign_of_life'].cancel()
     adapter = ctx.get('scraper_adapter')
     if adapter:
         await adapter.close()
