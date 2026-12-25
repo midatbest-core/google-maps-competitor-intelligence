@@ -3,8 +3,7 @@ from bs4 import BeautifulSoup
 from typing import Optional
 from datetime import datetime
 
-import dateparser
-
+from app.scraper.google_maps.dates import parse_post_date
 from app.scraper.google_maps.media import MediaExtractor
 from app.scraper.schemas import NormalizedPost
 
@@ -60,6 +59,16 @@ class PostExtractor:
         return None
 
     @staticmethod
+    def _extract_source_url(container: BeautifulSoup) -> Optional[str]:
+        """The post's own share link, so that evidence can be opened at its source."""
+        elements = [container, *container.find_all(attrs={"data-sharing-url": True})]
+        for element in elements:
+            url = element.get("data-sharing-url")
+            if url and url.startswith("https://") and "lpsid=" in url and len(url) <= 1024:
+                return url
+        return None
+
+    @staticmethod
     def _extract_lpsid(url: str) -> Optional[str]:
         """Extracts the ``lpsid`` query parameter from a URL string."""
         if not url:
@@ -72,7 +81,7 @@ class PostExtractor:
     # ----------------------------------------------------------------------- #
 
     @staticmethod
-    def _extract_date(container: BeautifulSoup) -> Optional[datetime]:
+    def _extract_date(container: BeautifulSoup) -> Optional[tuple[datetime, str]]:
         """
         Extracts and parses the post date.
 
@@ -85,33 +94,28 @@ class PostExtractor:
         # 1 – TW2TI class (current DOM)
         el = container.find(class_=lambda c: c and "TW2TI" in c)
         if el:
-            text = el.get_text(strip=True)
-            parsed = dateparser.parse(text)
-            if parsed and parsed.year > 2000:
+            parsed = parse_post_date(el.get_text(" ", strip=True))
+            if parsed:
                 return parsed
 
         # 2 - lqMB class (From the owner)
         el = container.find(class_=lambda c: c and "lqMB" in c)
         if el:
-            text = el.get_text(strip=True)
-            parsed = dateparser.parse(text)
-            if parsed and parsed.year > 2000:
+            parsed = parse_post_date(el.get_text(" ", strip=True))
+            if parsed:
                 return parsed
 
         # 3 – class name heuristic
         for el in container.find_all(class_=re.compile(r"date", re.I)):
-            text = el.get_text(strip=True)
-            parsed = dateparser.parse(text)
-            if parsed and parsed.year > 2000:
+            parsed = parse_post_date(el.get_text(" ", strip=True))
+            if parsed:
                 return parsed
 
         # 4 – any span with date-like text (legacy)
         for span in container.find_all("span"):
-            text = span.get_text(strip=True)
-            if "ago" in text.lower() or len(text.split()) <= 4:
-                parsed = dateparser.parse(text)
-                if parsed and parsed.year > 2000:
-                    return parsed
+            parsed = parse_post_date(span.get_text(" ", strip=True))
+            if parsed:
+                return parsed
 
         return None
 
@@ -162,6 +166,17 @@ class PostExtractor:
             return texts[0]
 
         return None
+
+    @staticmethod
+    def _is_cut_short(container: BeautifulSoup, text: Optional[str]) -> bool:
+        """Google ends a preview with an ellipsis, or offers a button that shows the rest."""
+        if not text:
+            return False
+        more = re.compile(r"^(see |read |show )?more$", re.I)
+        return bool(re.search(r"(…|\.\.\.)$", text)) or any(
+            more.match((b.get("aria-label") or b.get_text(" ", strip=True)).strip())
+            for b in container.find_all(lambda tag: tag.name == "button" or tag.get("role") == "button")
+        )
 
     # ----------------------------------------------------------------------- #
     # Call-to-action                                                            #
@@ -242,15 +257,18 @@ class PostExtractor:
         ``Normalizer`` in a subsequent step.
         """
         source_id = PostExtractor._extract_source_id(container)
-        published_date = PostExtractor._extract_date(container)
+        published = PostExtractor._extract_date(container)
         text_content = PostExtractor._extract_text(container)
         cta_text, cta_url = PostExtractor._extract_cta(container)
         media_urls = PostExtractor._extract_media(container)
 
         return NormalizedPost(
             source_id=source_id,
+            source_url=PostExtractor._extract_source_url(container),
             text_content=text_content,
-            published_date=published_date,
+            text_truncated=PostExtractor._is_cut_short(container, text_content),
+            published_date=published[0] if published else None,
+            published_precision=published[1] if published else None,
             cta_text=cta_text,
             cta_url=cta_url,
             media_urls=media_urls,

@@ -8,9 +8,14 @@ from app.scraper.schemas import ExtractedReview
 
 logger = logging.getLogger(__name__)
 
+def sentiment_from_rating(rating: Optional[float]) -> Optional[str]:
+    if rating is None:
+        return None
+    return "POSITIVE" if rating >= 4 else "NEGATIVE" if rating <= 2 else "NEUTRAL"
+
 class ReviewIngestResult:
     def __init__(self, status: str, review_id: Optional[str] = None):
-        self.status = status # "NEW_REVIEW", "DUPLICATE", "FAILED"
+        self.status = status # "NEW_REVIEW", "UPDATED", "DUPLICATE", "FAILED"
         self.review_id = review_id
 
 class ReviewIngestionService:
@@ -24,26 +29,28 @@ class ReviewIngestionService:
             raw_fp_key = f"{business_id}|{review_data.author_name or 'anon'}|{review_data.rating or 0}|{(review_data.text or '')[:80]}"
             fingerprint = hashlib.sha256(raw_fp_key.encode("utf-8")).hexdigest()
 
-            # 1. Deduplication check by fingerprint
-            existing = self.repo.get_by_fingerprint(business_id, fingerprint)
+            # 1. Google's own review ID is the strongest match, and survives edits.
+            existing = None
+            if review_data.source_id:
+                existing = self.repo.get_by_source_id(business_id, review_data.source_id)
+                if existing and (existing.text, existing.rating) != (review_data.text, review_data.rating):
+                    existing.text = review_data.text
+                    existing.rating = review_data.rating
+                    existing.published_at = review_data.published_at or existing.published_at
+                    existing.sentiment = sentiment_from_rating(review_data.rating)
+                    existing.fingerprint = fingerprint
+                    self.db.commit()
+                    return ReviewIngestResult(status="UPDATED", review_id=existing.id)
+
+            # 2. Otherwise compare author, rating and text.
+            existing = existing or self.repo.get_by_fingerprint(business_id, fingerprint)
             if existing:
                 return ReviewIngestResult(status="DUPLICATE", review_id=existing.id)
 
-            # 2. Deduplication check by source_id if present
-            if review_data.source_id:
-                existing_source = self.repo.get_by_source_id(business_id, review_data.source_id)
-                if existing_source:
-                    return ReviewIngestResult(status="DUPLICATE", review_id=existing_source.id)
-
             # Heuristic sentiment classification if not assigned
             sentiment = review_data.sentiment
-            if not sentiment and review_data.rating is not None:
-                if review_data.rating >= 4.0:
-                    sentiment = "POSITIVE"
-                elif review_data.rating <= 2.0:
-                    sentiment = "NEGATIVE"
-                else:
-                    sentiment = "NEUTRAL"
+            if not sentiment:
+                sentiment = sentiment_from_rating(review_data.rating)
 
             review = Review(
                 business_id=business_id,

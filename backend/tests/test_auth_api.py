@@ -81,6 +81,7 @@ def test_every_non_public_api_operation_requires_authentication():
     public_operations = {
         ("GET", "/"),
         ("GET", "/health"),
+        ("GET", "/health/worker"),
         ("GET", "/ready"),
         ("POST", "/auth/register"),
         ("POST", "/auth/login"),

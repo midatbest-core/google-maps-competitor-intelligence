@@ -144,9 +144,10 @@ class OutboxDispatcher:
                 if not run_id:
                     raise ValueError("Payload missing run_id")
 
-                job = await pool.enqueue_job("scrape_job", run_id, _job_id=f"scrape_{run_id}")
+                job_id = message.payload.get("job_id") or f"scrape_{run_id}"
+                job = await pool.enqueue_job("scrape_job", run_id, _job_id=job_id)
                 if job is None:
-                    logger.info(f"[Outbox] Job scrape_{run_id} is already queued in ARQ.")
+                    logger.info(f"[Outbox] Job {job_id} is already queued in ARQ.")
                 else:
                     logger.info(f"[Outbox] Successfully enqueued job {job.job_id} for run {run_id}.")
 

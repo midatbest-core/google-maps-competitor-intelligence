@@ -34,7 +34,14 @@ class Settings(BaseSettings):
     # Storage
     LOCAL_STORAGE_DIR: str = "./data"
 
+    # Data sources. Each can be swapped without touching the rest of the app.
+    DISCOVERY_PROVIDER: str = "google_places"  # google_places, or fake for local demos
+    POST_SOURCE: str = "google_maps_browser"  # google_maps_browser or none
+    # google_places uses the billed Place Details "reviews" field (at most 5 per business).
+    REVIEW_SOURCE: str = "none"  # google_places or none
+
     # Scraper config
+    SCRAPER_MAX_POSTS: int = 50  # per business and run
     SCRAPER_MAX_RETRIES: int = 3
     SCRAPER_DELAY_MIN: int = 2
     SCRAPER_DELAY_MAX: int = 5
@@ -53,15 +60,16 @@ class Settings(BaseSettings):
     DEMO_ADMIN_NAME: str = "Demo Admin"
 
     # AI Config
-    AI_PROVIDER: str = "fake"
+    AI_PROVIDER: str = "gemini"  # gemini, or fake for tests and local demos
     GEMINI_API_KEY: str = ""
     GEMINI_MODEL: str = "gemini-3.5-flash-lite"
     GEMINI_TIMEOUT_SECONDS: float = 30.0
     GOOGLE_PLACES_API_KEY: str | None = None
     GOOGLE_PLACES_TIMEOUT_SECONDS: float = 20.0
     GOOGLE_PLACES_MAX_SEARCH_PAGES: int = 3
-    OPENAI_API_KEY: str = ""
-    EMBEDDING_PROVIDER: str = "fake"
+    # auto: Gemini when AI_PROVIDER is gemini, otherwise none. Also gemini, none or fake.
+    EMBEDDING_PROVIDER: str = "auto"
+    EMBEDDING_MODEL: str = "gemini-embedding-2"
 
     # Generation Config
     CONTENT_SIMILARITY_THRESHOLD: float = 0.90

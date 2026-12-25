@@ -3,6 +3,7 @@ version: '3.8'
 services:
   db:
     image: ankane/pgvector:latest
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-user}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password}
@@ -19,6 +20,7 @@ services:
   
   redis:
     image: redis:alpine
+    restart: unless-stopped
     ports:
       - "6379:6379"
     healthcheck:
@@ -31,21 +33,25 @@ services:
     build:
       context: .
       dockerfile: backend/Dockerfile
+    restart: unless-stopped
     ports:
       - "8000:8000"
     environment:
       - APP_ENV=${APP_ENV:-production}
-      - SECRET_KEY=${SECRET_KEY}
+      - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY in .env}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-password}@db:5432/${POSTGRES_DB:-comp_intel}
       - REDIS_URL=redis://redis:6379/0
       - AI_PROVIDER=${AI_PROVIDER:-gemini}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
       - GEMINI_TIMEOUT_SECONDS=${GEMINI_TIMEOUT_SECONDS:-30}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-auto}
+      - POST_SOURCE=${POST_SOURCE:-google_maps_browser}
+      - REVIEW_SOURCE=${REVIEW_SOURCE:-none}
       - GOOGLE_PLACES_API_KEY=${GOOGLE_PLACES_API_KEY:-}
       - GOOGLE_PLACES_TIMEOUT_SECONDS=${GOOGLE_PLACES_TIMEOUT_SECONDS:-20}
       - GOOGLE_PLACES_MAX_SEARCH_PAGES=${GOOGLE_PLACES_MAX_SEARCH_PAGES:-3}
-      - CORS_ORIGINS=${CORS_ORIGINS}
+      - CORS_ORIGINS=${CORS_ORIGINS:?set CORS_ORIGINS in .env}
     depends_on:
       db:
         condition: service_healthy
@@ -53,23 +59,28 @@ services:
         condition: service_healthy
     command: sh -c "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
 
+  # The worker ends when it loses Redis, and has to be started again.
   worker:
     build:
       context: .
       dockerfile: backend/Dockerfile
+    restart: unless-stopped
     environment:
       - APP_ENV=${APP_ENV:-production}
-      - SECRET_KEY=${SECRET_KEY}
+      - SECRET_KEY=${SECRET_KEY:?set SECRET_KEY in .env}
       - DATABASE_URL=postgresql://${POSTGRES_USER:-user}:${POSTGRES_PASSWORD:-password}@db:5432/${POSTGRES_DB:-comp_intel}
       - REDIS_URL=redis://redis:6379/0
       - AI_PROVIDER=${AI_PROVIDER:-gemini}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GEMINI_MODEL=${GEMINI_MODEL:-gemini-3.5-flash-lite}
       - GEMINI_TIMEOUT_SECONDS=${GEMINI_TIMEOUT_SECONDS:-30}
+      - EMBEDDING_PROVIDER=${EMBEDDING_PROVIDER:-auto}
+      - POST_SOURCE=${POST_SOURCE:-google_maps_browser}
+      - REVIEW_SOURCE=${REVIEW_SOURCE:-none}
       - GOOGLE_PLACES_API_KEY=${GOOGLE_PLACES_API_KEY:-}
       - GOOGLE_PLACES_TIMEOUT_SECONDS=${GOOGLE_PLACES_TIMEOUT_SECONDS:-20}
       - GOOGLE_PLACES_MAX_SEARCH_PAGES=${GOOGLE_PLACES_MAX_SEARCH_PAGES:-3}
-      - CORS_ORIGINS=${CORS_ORIGINS}
+      - CORS_ORIGINS=${CORS_ORIGINS:?set CORS_ORIGINS in .env}
     depends_on:
       db:
         condition: service_healthy

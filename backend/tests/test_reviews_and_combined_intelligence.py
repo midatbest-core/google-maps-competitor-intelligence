@@ -192,7 +192,8 @@ def test_reviews_api_endpoints(db):
         source="google_places_api",
         fingerprint="charlie_fp_2"
     )
-    db.add_all([r1, r2])
+    # A promise and a customer experience are both needed to find a disconnect.
+    db.add_all([r1, r2, Post(business_id=comp_biz.id, text_content="Spotless tables, always!", fingerprint="shack_post")])
     db.commit()
 
     app.dependency_overrides[get_db] = lambda: db

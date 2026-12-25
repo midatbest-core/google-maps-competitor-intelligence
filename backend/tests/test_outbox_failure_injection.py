@@ -174,13 +174,27 @@ async def test_failed_api_enqueue_cannot_be_resurrected(fi_env, db):
 # ---------------------------------------------------------------------------
 # 3. Concurrent worker jobs cannot share browser/page state
 # ---------------------------------------------------------------------------
-def test_concurrent_worker_jobs_cannot_share_browser_state():
+@pytest.mark.asyncio
+async def test_concurrent_worker_jobs_cannot_share_browser_state(fi_env, db, monkeypatch):
     """
     BUG-04 Regression Test:
-    WorkerSettings must enforce max_jobs = 1 to guarantee single worker concurrency.
+    A worker runs several jobs at once, so discovery and recovery never wait for a long
+    collection, but a second collection must wait until the browser is free.
     """
-    assert hasattr(WorkerSettings, "max_jobs")
-    assert WorkerSettings.max_jobs == 1
+    from arq import Retry
+    from app.workers import main as worker
+
+    run = ScrapeRun(project_id=fi_env["project"].id, status="QUEUED")
+    db.add(run)
+    db.commit()
+    adapter = AsyncMock()
+    monkeypatch.setattr(worker, "_collecting", True)
+    with patch("app.workers.main.SessionLocal", return_value=db), patch.object(db, "close"):
+        with pytest.raises(Retry):
+            await _execute_scrape_job({"scraper_adapter": adapter}, run.id)
+    db.refresh(run)
+    assert run.status == "QUEUED" and run.heartbeat_at is not None
+    adapter.scrape.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -370,13 +384,15 @@ def test_offline_alembic_sql_generation_succeeds():
     import sys
     import os
 
+    backend_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     env = dict(os.environ)
-    env["PYTHONPATH"] = "backend"
+    env["PYTHONPATH"] = backend_dir
     # Ensure offline test runs with PostgreSQL dialect (as in production)
     env["DATABASE_URL"] = "postgresql://user:pass@localhost/db"
 
     res = subprocess.run(
-        [sys.executable, "-m", "alembic", "-c", "backend/alembic.ini", "upgrade", "head", "--sql"],
+        [sys.executable, "-m", "alembic", "-c", os.path.join(backend_dir, "alembic.ini"), "upgrade", "head", "--sql"],
+        cwd=os.path.dirname(backend_dir),
         capture_output=True,
         text=True,
         env=env

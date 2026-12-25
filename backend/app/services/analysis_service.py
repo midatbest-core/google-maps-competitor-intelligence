@@ -1,9 +1,11 @@
 import logging
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from typing import Optional, List
 import json
 
+from app.core.errors import NotFoundError
 from app.models.post import Post
 from app.models.analysis import AIAnalysis, PostEmbedding
 from app.schemas.analysis import AIAnalysisResult
@@ -11,6 +13,7 @@ from app.providers.ai.base import AIProvider
 from app.providers.embedding.base import EmbeddingProvider
 from app.prompts.analysis_v1 import ANALYSIS_PROMPT_VERSION, ANALYSIS_SYSTEM_PROMPT, build_analysis_prompt
 from app.repositories.analysis_repo import AnalysisRepository, EmbeddingRepository
+from app.repositories.post_repo import visible_posts
 
 logger = logging.getLogger(__name__)
 
@@ -28,13 +31,47 @@ class AnalysisService:
             return
         from app.models.project import Project
         from app.models.competitor import ProjectCompetitor
+        if post.workspace_id not in (None, self.workspace.id):
+            raise NotFoundError("Not authorized to access this post")
         # Check if the post's business is in any project of the current workspace
         own_project = self.db.query(Project).filter(Project.own_business_id == post.business_id, Project.workspace_id == self.workspace.id).first()
         comp_project = self.db.query(Project).join(ProjectCompetitor, Project.id == ProjectCompetitor.project_id).filter(ProjectCompetitor.business_id == post.business_id, Project.workspace_id == self.workspace.id).first()
         if not own_project and not comp_project:
-            raise ValueError("Not authorized to access this post")
+            raise NotFoundError("Not authorized to access this post")
 
-    async def analyze_post(self, post_id: str) -> Optional[AIAnalysis]:
+    def _known_topics(self, post: Post, limit: int = 40) -> List[str]:
+        """Topics already used for businesses that share a project with this one.
+
+        Reusing them keeps "Brunch" and "Weekend brunch deals" from becoming two topics.
+        """
+        from app.models.competitor import ProjectCompetitor
+        from app.models.project import Project
+
+        projects = (
+            select(ProjectCompetitor.project_id).where(ProjectCompetitor.business_id == post.business_id)
+            .union(select(Project.id).where(Project.own_business_id == post.business_id))
+        )
+        businesses = (
+            select(ProjectCompetitor.business_id).where(ProjectCompetitor.project_id.in_(projects))
+            .union(select(Project.own_business_id).where(Project.id.in_(projects)))
+        )
+        rows = (
+            self.db.query(AIAnalysis.topic)
+            .join(Post, Post.id == AIAnalysis.post_id)
+            .filter(
+                Post.business_id.in_(businesses),
+                # The analysis of a collected post is shared, so nothing private may shape it.
+                visible_posts(post.workspace_id),
+                AIAnalysis.topic.isnot(None),
+                AIAnalysis.provider == self.ai.provider_name,
+            )
+            .group_by(AIAnalysis.topic)
+            .order_by(func.count().desc(), AIAnalysis.topic)
+            .limit(limit)
+        )
+        return [topic for (topic,) in rows]
+
+    async def analyze_post(self, post_id: str, raise_errors: bool = False) -> Optional[AIAnalysis]:
         """Analyzes a post, returning the AIAnalysis record. Idempotent."""
         from app.core.database import assert_ai_write_safety
         assert_ai_write_safety(self.ai, self.db)
@@ -56,7 +93,7 @@ class AnalysisService:
         if existing_analysis:
             return existing_analysis
             
-        prompt = build_analysis_prompt(post.text_content)
+        prompt = build_analysis_prompt(post.text_content, self._known_topics(post))
         
         try:
             # AI call
@@ -66,6 +103,8 @@ class AnalysisService:
             )
         except Exception as e:
             logger.error(f"AI Provider failed for post {post_id}: {e}")
+            if raise_errors:
+                raise
             return None
             
         analysis = AIAnalysis(
@@ -73,12 +112,12 @@ class AnalysisService:
             provider=self.ai.provider_name,
             model_name=self.ai.model_name,
             analysis_version=ANALYSIS_PROMPT_VERSION,
-            topic=structured_result.topic,
-            subtopic=structured_result.subtopic,
+            topic=(structured_result.topic or "").strip()[:255] or None,
+            subtopic=(structured_result.subtopic or "").strip()[:255] or None,
             keywords=structured_result.keywords,
-            content_type=structured_result.content_type,
-            cta_type=structured_result.cta_type,
-            offer_or_promotion=structured_result.offer_or_promotion,
+            content_type=(structured_result.content_type or "")[:100] or None,
+            cta_type=(structured_result.cta_type or "")[:100] or None,
+            offer_or_promotion=(structured_result.offer_or_promotion or "")[:255] or None,
             sentiment=structured_result.sentiment,
             summary=structured_result.summary,
             confidence=structured_result.confidence,
@@ -97,8 +136,10 @@ class AnalysisService:
                 version=ANALYSIS_PROMPT_VERSION
             )
             
-    async def embed_post(self, post_id: str) -> Optional[PostEmbedding]:
+    async def embed_post(self, post_id: str, raise_errors: bool = False) -> Optional[PostEmbedding]:
         """Generates embedding for a post. Idempotent."""
+        if self.embedding is None:
+            return None
         post = self.db.query(Post).filter_by(id=post_id).first()
         if not post or not post.text_content:
             return None
@@ -132,6 +173,8 @@ class AnalysisService:
             vector = await self.embedding.generate_embedding(text_to_embed)
         except Exception as e:
             logger.error(f"Embedding failed for post {post_id}: {e}")
+            if raise_errors:
+                raise
             return None
             
         embed_record = PostEmbedding(

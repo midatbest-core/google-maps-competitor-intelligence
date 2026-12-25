@@ -125,8 +125,12 @@ async def test_project_lifecycle():
     run_data = run_res.json()
     assert run_data["status"] == "PAUSED_MANUAL_INTERVENTION"
     assert run_data["competitors_attempted"] == 4
-    assert run_data["competitors_succeeded"] == 2
-    assert run_data["competitors_failed"] == 1
+    # Collection stops at the CAPTCHA, so the businesses after it are still waiting.
+    assert run_data["competitors_succeeded"] == 1
+    assert run_data["competitors_failed"] == 0
+    assert [c["status"] for c in run_data["competitor_runs"]] == [
+        "SUCCESS", "VERIFICATION_REQUIRED", "PENDING", "PENDING"
+    ]
 
     # 7. Resume
     resume_res = client.post(f"/scrape-runs/{run_id}/resume")

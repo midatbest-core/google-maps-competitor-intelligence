@@ -15,6 +15,8 @@ interface ToastContextType {
   removeToast: (id: string) => void;
 }
 
+const ICONS = { success: CheckCircle2, error: AlertCircle, warning: AlertTriangle, info: Info };
+
 const ToastContext = createContext<ToastContextType | undefined>(undefined);
 
 export const ToastProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
@@ -24,7 +26,7 @@ export const ToastProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     setToasts(prev => prev.filter(t => t.id !== id));
   }, []);
 
-  const showToast = useCallback((message: string, type: ToastType = 'info', duration: number = 4000) => {
+  const showToast = useCallback((message: string, type: ToastType = 'info', duration: number = type === 'error' ? 8000 : 4000) => {
     const id = `${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
     const newToast: Toast = { id, message, type, duration };
 
@@ -37,39 +39,20 @@ export const ToastProvider: React.FC<{ children: ReactNode }> = ({ children }) =
     }
   }, [removeToast]);
 
-  const getIcon = (type: ToastType) => {
-    switch (type) {
-      case 'success':
-        return <CheckCircle2 size={18} className="toast-icon-success" />;
-      case 'error':
-        return <AlertCircle size={18} className="toast-icon-error" />;
-      case 'warning':
-        return <AlertTriangle size={18} className="toast-icon-warning" />;
-      case 'info':
-      default:
-        return <Info size={18} className="toast-icon-info" />;
-    }
-  };
-
   return (
     <ToastContext.Provider value={{ showToast, removeToast }}>
       {children}
-      <div className="toast-container" aria-live="polite">
-        {toasts.map(toast => (
-          <div key={toast.id} className={`toast-card toast-${toast.type} animate-slide-in`}>
-            <div className="toast-icon-wrapper">
-              {getIcon(toast.type)}
+      <div className="toasts" aria-live="polite">
+        {toasts.map(({ id, message, type }) => {
+          const Icon = ICONS[type];
+          return (
+            <div key={id} className={`toast ${type}`}>
+              <Icon size={18} aria-hidden />
+              <div>{message}</div>
+              <button onClick={() => removeToast(id)} aria-label="Close message"><X size={14} /></button>
             </div>
-            <div className="toast-message">{toast.message}</div>
-            <button
-              onClick={() => removeToast(toast.id)}
-              className="toast-close-btn"
-              aria-label="Close notification"
-            >
-              <X size={14} />
-            </button>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </ToastContext.Provider>
   );

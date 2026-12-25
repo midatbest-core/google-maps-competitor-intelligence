@@ -1,11 +1,10 @@
 import logging
-from playwright.async_api import async_playwright, Playwright, Browser, BrowserContext, Page
+from playwright.async_api import async_playwright, Playwright, Browser, BrowserContext, Page, Route
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
 CHROMIUM_ARGS = [
-    "--disable-blink-features=AutomationControlled",
     "--no-sandbox",
     "--disable-setuid-sandbox",
     "--disable-dev-shm-usage",
@@ -16,6 +15,7 @@ CHROMIUM_ARGS = [
     "--disable-default-apps",
     "--mute-audio",
 ]
+HEAVY_FILES = {"image", "font", "media"}
 
 
 class BrowserManager:
@@ -39,14 +39,22 @@ class BrowserManager:
 
         if not self.context:
             self.context = await self.browser.new_context(
-                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                locale="en-US",
                 viewport={"width": 1280, "height": 800},
-                ignore_https_errors=True,
             )
+            # Only the addresses of images are read, never the images.
+            await self.context.route("**/*", self._skip_heavy_files)
 
         page = await self.context.new_page()
         page.set_default_timeout(settings.SCRAPER_TIMEOUT * 1000)
         return page
+
+    @staticmethod
+    async def _skip_heavy_files(route: Route) -> None:
+        if route.request.resource_type in HEAVY_FILES:
+            await route.abort()
+        else:
+            await route.continue_()
 
     async def new_page(self) -> Page:
         """Creates a fresh page in the active browser context."""
@@ -63,6 +71,8 @@ class BrowserManager:
 
     async def close_page(self, page: Page | None):
         """Safely closes a page if open, recycling browser every 5 scrapes to prevent memory buildup."""
+        if page is None:
+            return
         if page:
             try:
                 if not page.is_closed():

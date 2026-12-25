@@ -49,6 +49,9 @@ class ReviewIntelligence(Base, TimestampMixin):
     business_opportunities: Mapped[list[str] | None] = mapped_column(JSON)
     recommended_actions: Mapped[list[str] | None] = mapped_column(JSON)
     
+    # Which reviews support which theme. Holds references and ratings, not review text.
+    evidence: Mapped[dict | None] = mapped_column(JSON)
+
     analysis_provider: Mapped[str | None] = mapped_column(String(50))
     model_version: Mapped[str | None] = mapped_column(String(50))
     analyzed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))

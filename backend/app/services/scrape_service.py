@@ -1,14 +1,68 @@
-from sqlalchemy.orm import Session
-from app.repositories.scrape_repo import ScrapeRunRepository, ScrapeRunCompetitorRepository
-from app.repositories.project_repo import ProjectRepository
-from app.models.scrape import ScrapeRun, ScrapeRunCompetitor
-from app.models.outbox import OutboxMessage
-from app.services.outbox_service import create_outbox_message
 from datetime import datetime, timezone
-from app.models.auth import Workspace
 import logging
+from uuid import uuid4
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.errors import ConflictError, InvalidInputError, NotFoundError
+from app.models.auth import Workspace
+from app.models.outbox import OutboxMessage
+from app.models.project import Project
+from app.models.scrape import COLLECTED_STATUSES, ScrapeRun, ScrapeRunCompetitor
+from app.repositories.project_repo import ProjectRepository
+from app.repositories.scrape_repo import ScrapeRunRepository, ScrapeRunCompetitorRepository
+from app.services.outbox_service import create_outbox_message
 
 logger = logging.getLogger(__name__)
+
+ACTIVE_STATUSES = ("QUEUED", "RUNNING", "RETRYING")
+STALE_AFTER_SECONDS = 300        # A new run may replace one that has been silent this long
+INTERRUPTED_AFTER_SECONDS = 120  # Workers report every 15 seconds, also while waiting their turn
+MAX_RECOVERIES = 2               # A run that keeps killing its worker must not do so forever
+
+
+def _silent_for(run: ScrapeRun, now: datetime) -> float:
+    """Seconds since anything showed that this run is still being handled."""
+    last = run.heartbeat_at or run.start_time or run.created_at
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return (now - last).total_seconds()
+
+
+def close_dead_run(run: ScrapeRun, now: datetime) -> None:
+    """End a run whose worker is gone, keeping what it did collect."""
+    done = [c for c in run.competitor_runs if c.status in COLLECTED_STATUSES]
+    visited = [c for c in run.competitor_runs if c.status in (*COLLECTED_STATUSES, "NOT_CHECKED")]
+    if visited and len(visited) == len(run.competitor_runs):
+        run.status = "PARTIAL_SUCCESS" if any(c.is_incomplete for c in visited) else "SUCCESS"
+        run.competitors_failed = 0
+    else:
+        run.status = "PARTIAL_SUCCESS" if visited else "FAILED"
+        run.error_logs = ["Marked as FAILED due to worker heartbeat expiration"]
+        for c in run.competitor_runs:
+            if c.status == "RUNNING":
+                c.status = "FAILED"
+                c.reason_code = "INTERRUPTED"
+                c.error_message = "Worker process interrupted"
+        run.competitors_failed = sum(c.status in ("FAILED", "ERROR") for c in run.competitor_runs)
+    run.competitors_succeeded = len(done)
+    run.end_time = now
+
+
+def requeue(db: Session, run: ScrapeRun, job_id: str | None = None) -> None:
+    """Put a run back in the queue. Does not commit."""
+    for c in run.competitor_runs:
+        if c.status == "RUNNING":
+            c.status = "PENDING"
+    run.status = "QUEUED"
+    run.end_time = None
+    run.heartbeat_at = datetime.now(timezone.utc)
+    payload = {"run_id": run.id, "project_id": run.project_id}
+    if job_id:
+        payload["job_id"] = job_id
+    create_outbox_message(db, "SCRAPE_RUN_DISPATCH", payload)
+
 
 class ScrapeService:
     def __init__(self, db: Session, workspace: Workspace = None):
@@ -23,7 +77,7 @@ class ScrapeService:
             return
         project = self.project_repo.get(project_id)
         if not project or project.workspace_id != self.workspace.id:
-            raise ValueError("Not authorized to access this project")
+            raise NotFoundError("Project not found")
 
     def _verify_run(self, run: ScrapeRun):
         if not run:
@@ -32,103 +86,65 @@ class ScrapeService:
 
     def create_scrape_run(self, project_id: str) -> ScrapeRun:
         self._verify_project(project_id)
-        logger.info(f"Creating scrape run for project {project_id}")
-
-        # Concurrency safety: acquire row lock on Project if DB supports it (PostgreSQL)
-        from app.models.project import Project
         try:
-            self.db.query(Project).filter(Project.id == project_id).with_for_update().first()
+            run = self._create_scrape_run(project_id)
+            self.db.commit()
         except Exception:
-            # Fallback for SQLite in-memory test environments
-            pass
+            # Release the project lock at once instead of when the request is torn down.
+            self.db.rollback()
+            raise
+        self.db.refresh(run)
+        return run
 
-        # Handle stale runs & prevent duplicates
-        from datetime import datetime, timezone, timedelta
-        now = datetime.now(timezone.utc)
+    def _create_scrape_run(self, project_id: str) -> ScrapeRun:
+        # Holding the project row makes concurrent starts wait for each other (PostgreSQL).
+        self.db.query(Project).filter(Project.id == project_id).with_for_update().first()
+        self._release_or_reject_active_run(project_id)
 
-        active_runs = self.db.query(ScrapeRun).filter(
-            ScrapeRun.project_id == project_id,
-            ScrapeRun.status.in_(["QUEUED", "RUNNING", "RETRYING"])
-        ).all()
+        competitors = self.project_repo.get_competitors(project_id)
+        if not competitors:
+            raise InvalidInputError("Add at least one competitor before collecting updates")
 
-        for r in active_runs:
-            r_created_at = r.created_at.replace(tzinfo=timezone.utc) if r.created_at.tzinfo is None else r.created_at
-            time_since_creation = (now - r_created_at).total_seconds()
-
-            if r.status == "QUEUED":
-                if time_since_creation > 300: # 5 mins stale
-                    r.status = "FAILED"
-                    r.error_logs = ["Marked as FAILED due to being stuck in QUEUED"]
-                    r.end_time = now
-                else:
-                    active_status = r.status
-                    raise ValueError(f"Project already has an active run ({active_status})")
-            elif r.status in ["RUNNING", "RETRYING"]:
-                last_alive = r.heartbeat_at or r.start_time or r.created_at
-                last_alive_utc = last_alive.replace(tzinfo=timezone.utc) if (last_alive and last_alive.tzinfo is None) else last_alive
-                elapsed = (now - last_alive_utc).total_seconds() if last_alive_utc else time_since_creation
-                if elapsed > 300: # 5 mins heartbeat expiration timeout
-                    # Reconcile: If all competitors actually completed, mark SUCCESS instead of FAILED
-                    all_competitors = r.competitor_runs
-                    if all_competitors and all(cr.status in ("SUCCESS", "NO_DATA") for cr in all_competitors):
-                        r.status = "SUCCESS"
-                        r.end_time = now
-                        r.competitors_succeeded = len(all_competitors)
-                        r.competitors_failed = 0
-                    else:
-                        any_succeeded = any(cr.status in ("SUCCESS", "NO_DATA") for cr in (all_competitors or []))
-                        r.status = "PARTIAL_SUCCESS" if any_succeeded else "FAILED"
-                        r.error_logs = ["Marked as FAILED due to worker heartbeat expiration"]
-                        r.end_time = now
-                        # Also mark running competitor runs as FAILED
-                        for cr in (r.competitor_runs or []):
-                            if cr.status == "RUNNING":
-                                cr.status = "FAILED"
-                                cr.error_message = "Worker process interrupted"
-                else:
-                    active_status = r.status
-                    raise ValueError(f"Project already has an active run ({active_status})")
-            elif time_since_creation > 600:
-                r.status = "FAILED"
-                r.end_time = now
-
-        # 1. Determine next sequential run_number for this project within row-locked transaction
-        from sqlalchemy import func, select
-        max_run_num = self.db.scalar(
+        last_number = self.db.scalar(
             select(func.max(ScrapeRun.run_number)).where(ScrapeRun.project_id == project_id)
         )
-        if max_run_num is None:
-            total_existing = self.db.scalar(
+        if last_number is None:
+            last_number = self.db.scalar(
                 select(func.count(ScrapeRun.id)).where(ScrapeRun.project_id == project_id)
-            )
-            next_run_number = (total_existing or 0) + 1
-        else:
-            next_run_number = max_run_num + 1
-
-        # 2. Create Run with sequential run_number (held under Project row lock)
+            ) or 0
         run = ScrapeRun(
             project_id=project_id,
             status="QUEUED",
-            run_number=next_run_number
+            run_number=last_number + 1,
+            competitors_attempted=len(competitors),
         )
         self.db.add(run)
         self.db.flush()
-
-        # 3. Add Competitors (Batch insert to eliminate N+1 roundtrips)
-        competitors = self.project_repo.get_competitors(project_id)
-        for comp in competitors:
-            comp_obj = ScrapeRunCompetitor(
-                scrape_run_id=run.id,
-                business_id=comp.business_id,
-                status="PENDING"
-            )
-            self.db.add(comp_obj)
-        run.competitors_attempted = len(competitors)
-        # Transactional outbox dispatch record created atomically with ScrapeRun
+        self.db.add_all(
+            ScrapeRunCompetitor(scrape_run_id=run.id, business_id=c.business_id, status="PENDING")
+            for c in competitors
+        )
+        # Saved together with the run, so a run can never exist without being dispatched.
         create_outbox_message(self.db, "SCRAPE_RUN_DISPATCH", {"run_id": run.id, "project_id": project_id})
-        self.db.commit()
-        self.db.refresh(run)
         return run
+
+    def _release_or_reject_active_run(self, project_id: str, ignore_run_id: str | None = None) -> None:
+        """Close runs nobody is working on any more; refuse if one is really active."""
+        now = datetime.now(timezone.utc)
+        active_runs = self.db.query(ScrapeRun).filter(
+            ScrapeRun.project_id == project_id,
+            ScrapeRun.id != (ignore_run_id or ""),
+            ScrapeRun.status.in_(ACTIVE_STATUSES),
+        ).all()
+        for run in active_runs:
+            if _silent_for(run, now) <= STALE_AFTER_SECONDS:
+                raise ConflictError(f"Project already has an active run ({run.status})")
+            if run.status == "QUEUED":
+                run.status = "FAILED"
+                run.error_logs = ["Marked as FAILED due to being stuck in QUEUED"]
+                run.end_time = now
+            else:
+                close_dead_run(run, now)
 
     def get_run(self, run_id: str) -> ScrapeRun | None:
         run = self.scrape_run_repo.get(run_id)
@@ -141,7 +157,6 @@ class ScrapeService:
         # Ensure legacy or unassigned runs receive sequential run_number
         unassigned = [r for r in runs if r.run_number is None]
         if unassigned:
-            from datetime import datetime
             sorted_runs = sorted(runs, key=lambda r: r.created_at if r.created_at else datetime.min)
             assigned_nums = {r.run_number for r in runs if r.run_number is not None}
             curr = 1
@@ -157,36 +172,101 @@ class ScrapeService:
     def delete_run(self, project_id: str, run_id: str) -> None:
         self._verify_project(project_id)
         run = self.scrape_run_repo.get(run_id)
-        if not run:
-            raise ValueError("Run not found")
-        if run.project_id != project_id:
-            raise ValueError("Run not found")
-
-        # Check if safe to delete
-        if run.status in ["RUNNING", "RETRYING", "STARTED"]:
-            raise ValueError("Cannot delete an active run")
-
+        if not run or run.project_id != project_id:
+            raise NotFoundError("Run not found")
+        if run.status in ("RUNNING", "RETRYING"):
+            raise ConflictError("Cannot delete an active run. Cancel it first.")
         self.db.delete(run)
         self.db.commit()
 
+    def _lock_run(self, run_id: str) -> ScrapeRun | None:
+        run = self.db.query(ScrapeRun).filter(ScrapeRun.id == run_id).populate_existing().with_for_update().first()
+        self._verify_run(run)
+        return run
+
     def resume_run(self, run_id: str) -> ScrapeRun | None:
         try:
-            run = self.db.query(ScrapeRun).filter(ScrapeRun.id == run_id).with_for_update().first()
+            run = self._lock_run(run_id)
+            if run is None:
+                return None
+            if run.status == "QUEUED":
+                self.db.rollback()  # Already waiting, so there is nothing to change.
+                return run
+            if run.status in ACTIVE_STATUSES:
+                raise ConflictError(f"Run is already active ({run.status}) and cannot be resumed")
+            unfinished = [c for c in run.competitor_runs if c.status not in COLLECTED_STATUSES]
+            if run.status == "SUCCESS" or (run.competitor_runs and not unfinished):
+                raise ConflictError("Every business in this run was already collected. Start a new run instead.")
+            self._release_or_reject_active_run(run.project_id, ignore_run_id=run.id)
+            requeue(self.db, run)
+            run.recoveries = 0
+            self.db.commit()
         except Exception:
-            run = self.scrape_run_repo.get(run_id)
-        if not run:
-            return None
-        self._verify_run(run)
-
-        if run.status in ["RUNNING", "RETRYING"]:
-            raise ValueError(f"Run is already active ({run.status}) and cannot be resumed")
-
-        run.status = "QUEUED"
-        # Transactional outbox dispatch record created atomically with ScrapeRun resume
-        create_outbox_message(self.db, "SCRAPE_RUN_DISPATCH", {"run_id": run.id, "project_id": run.project_id})
-        self.db.commit()
+            self.db.rollback()
+            raise
         self.db.refresh(run)
         return run
+
+    def mark_dispatch_failed(self, run: ScrapeRun, reason: str) -> None:
+        """The queue is unreachable: end the run now instead of leaving it waiting forever."""
+        self.db.rollback()
+        run.status = "FAILED"
+        run.error_logs = [f"Queue service unavailable: {reason}"]
+        run.end_time = datetime.now(timezone.utc)
+        messages = self.db.query(OutboxMessage).filter(
+            OutboxMessage.status.in_(["PENDING", "CLAIMED"]),
+            OutboxMessage.event_type == "SCRAPE_RUN_DISPATCH",
+        )
+        for message in messages:
+            if (message.payload or {}).get("run_id") == run.id:
+                message.status = "FAILED"
+                message.error_message = f"API enqueue failed: {reason}"
+        self.db.commit()
+
+    def cancel_run(self, run_id: str) -> ScrapeRun:
+        """Stop a run. A business being collected right now is finished first."""
+        try:
+            run = self._lock_run(run_id)
+            if run is None:
+                raise NotFoundError("Scrape run not found")
+            if run.status not in (*ACTIVE_STATUSES, "PAUSED_MANUAL_INTERVENTION"):
+                raise ConflictError(f"Run has already ended ({run.status})")
+            run.status = "CANCELLED"
+            run.end_time = datetime.now(timezone.utc)
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
+        self.db.refresh(run)
+        return run
+
+    @staticmethod
+    def recover_interrupted_runs(db: Session) -> int:
+        """Queue again the runs whose worker died or whose job was lost."""
+        now = datetime.now(timezone.utc)
+        runs = db.query(ScrapeRun).filter(
+            ScrapeRun.status.in_(ACTIVE_STATUSES)
+        ).with_for_update(skip_locked=True).all()
+        recovered = 0
+        for run in runs:
+            if _silent_for(run, now) <= INTERRUPTED_AFTER_SECONDS:
+                continue
+            if run.status == "QUEUED":
+                waiting = db.scalars(
+                    select(OutboxMessage.payload).where(OutboxMessage.status.in_(("PENDING", "CLAIMED")))
+                )
+                if any((payload or {}).get("run_id") == run.id for payload in waiting):
+                    continue
+            elif run.recoveries >= MAX_RECOVERIES:
+                close_dead_run(run, now)
+                continue
+            else:
+                run.recoveries += 1
+            # The old job may still hold its ID in the queue, so this one needs its own.
+            requeue(db, run, job_id=f"scrape_{run.id}_{uuid4().hex[:8]}")
+            recovered += 1
+        db.commit()
+        return recovered
 
     def get_schedule(self, project_id: str):
         self._verify_project(project_id)
@@ -202,16 +282,16 @@ class ScrapeService:
         # Validation
         import re
         if not re.match(r"^([01][0-9]|2[0-3]):[0-5][0-9]$", schedule_in.time_of_day):
-            raise ValueError("Invalid time_of_day format, must be HH:MM")
+            raise InvalidInputError("Invalid time_of_day format, must be HH:MM")
 
         from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
         try:
             ZoneInfo(schedule_in.timezone)
         except ZoneInfoNotFoundError:
-            raise ValueError(f"Invalid timezone: {schedule_in.timezone}")
+            raise InvalidInputError(f"Invalid timezone: {schedule_in.timezone}")
 
         if schedule_in.frequency != "DAILY":
-            raise ValueError("Unsupported frequency, only DAILY is supported")
+            raise InvalidInputError("Unsupported frequency, only DAILY is supported")
 
         schedule = repo.get_by_project(project_id)
         data = schedule_in.model_dump()

@@ -8,10 +8,15 @@ import hashlib
 
 from app.models.post import Post, PostMedia
 from app.models.scrape import ScrapeRunCompetitor, ScrapeObservation
+from app.repositories.post_repo import visible_posts
+from app.scraper.google_maps.dates import is_more_precise
 from app.scraper.schemas import NormalizedPost
 from app.core.storage import StorageProvider
 
 logger = logging.getLogger(__name__)
+
+def ends_cut(text: str) -> bool:
+    return text.endswith(("…", "..."))
 
 class IngestionResult(BaseModel):
     post_id: str
@@ -32,10 +37,12 @@ class IngestionService:
         self.media_downloader = media_downloader
 
     def _find_canonical_post(self, business_id: str, post_data: NormalizedPost) -> Optional[Post]:
+        # Only among collected posts: a private copy must not swallow the shared post.
         # Priority 1: source_id
         if post_data.source_id:
             post = self.db.query(Post).filter(
                 Post.business_id == business_id,
+                visible_posts(None),
                 Post.source_identifier == post_data.source_id
             ).first()
             if post:
@@ -45,6 +52,7 @@ class IngestionService:
         if post_data.source_url:
             post = self.db.query(Post).filter(
                 Post.business_id == business_id,
+                visible_posts(None),
                 Post.source_url == post_data.source_url
             ).first()
             if post:
@@ -54,6 +62,7 @@ class IngestionService:
         if post_data.fingerprint:
             post = self.db.query(Post).filter(
                 Post.business_id == business_id,
+                visible_posts(None),
                 Post.fingerprint == post_data.fingerprint
             ).first()
             if post:
@@ -64,24 +73,48 @@ class IngestionService:
             norm_incoming = " ".join(post_data.text_content.lower().split())
             existing_posts = self.db.query(Post).filter(
                 Post.business_id == business_id,
+                visible_posts(None),
                 Post.text_content.isnot(None)
             ).all()
             for ep in existing_posts:
                 if ep.text_content:
                     norm_existing = " ".join(ep.text_content.lower().split())
-                    if norm_existing == norm_incoming or (len(norm_incoming) > 40 and norm_incoming[:80] == norm_existing[:80]):
+                    if norm_existing == norm_incoming:
+                        return ep
+                    # A preview cut short by Google is the start of the full post. Two
+                    # complete posts that merely open the same way stay separate.
+                    if post_data.source_id and ep.source_identifier:
+                        continue
+                    if self._is_preview_of(norm_incoming, norm_existing, post_data.text_truncated):
+                        return ep
+                    if self._is_preview_of(norm_existing, norm_incoming, ends_cut(norm_existing)):
                         return ep
 
         return None
 
+    @staticmethod
+    def _is_preview_of(short: str, full: str, is_cut: bool) -> bool:
+        stem = short.rstrip(".… ")
+        return is_cut and len(stem) >= 40 and len(full) > len(stem) and full.startswith(stem)
+
     def _update_mutable_fields(self, post: Post, post_data: NormalizedPost) -> bool:
         updated = False
-        if post_data.text_content and post.text_content != post_data.text_content:
+        keeps_fuller_text = post_data.text_truncated and len(post.text_content or "") >= len(post_data.text_content or "")
+        if post_data.text_content and post.text_content != post_data.text_content and not keeps_fuller_text:
             post.text_content = post_data.text_content
+            # Analysis of the old wording no longer describes this post.
+            post.ai_analyses.clear()
+            post.embeddings.clear()
             updated = True
             
-        if post_data.published_date and post.published_date != post_data.published_date:
+        # "3 weeks ago" is measured from today, so it drifts on every run. Keep the first
+        # date seen unless the new one is more exact.
+        if post_data.published_date and (
+            post.published_date is None
+            or is_more_precise(post_data.published_precision, post.published_precision)
+        ):
             post.published_date = post_data.published_date
+            post.published_precision = post_data.published_precision
             updated = True
             
         if post_data.cta_url and post.cta_link != post_data.cta_url:
@@ -95,6 +128,23 @@ class IngestionService:
             post.fingerprint = post_data.fingerprint
 
         return updated
+
+    def _link_media(self, post: Post, urls: List[str]) -> None:
+        """Keep where the images are. Nothing is requested.
+
+        Google may hand out another address for the same image on the next visit, so an
+        unknown address first replaces one that is no longer offered.
+        """
+        known = self.db.query(PostMedia).filter(PostMedia.post_id == post.id).order_by(PostMedia.created_at, PostMedia.id).all()
+        replaceable = [m for m in known if m.media_url not in urls]
+        for url in urls:
+            if len(url) > 1024 or any(m.media_url == url for m in known):
+                continue
+            if replaceable:
+                replaceable.pop(0).media_url = url
+            else:
+                self.db.add(PostMedia(post_id=post.id, media_url=url, download_status="LINKED"))
+        self.db.commit()
 
     async def ingest_post(
         self, 
@@ -145,6 +195,7 @@ class IngestionService:
                 fingerprint=post_data.fingerprint,
                 text_content=post_data.text_content,
                 published_date=post_data.published_date,
+                published_precision=post_data.published_precision,
                 cta_link=post_data.cta_url
             )
             self.db.add(post)
@@ -174,7 +225,9 @@ class IngestionService:
         media_saved = 0
         media_failed = 0
         
-        if post_data.media_urls and self.media_downloader:
+        if post_data.media_urls and not self.media_downloader:
+            self._link_media(post, post_data.media_urls)
+        elif post_data.media_urls:
             for idx, url in enumerate(post_data.media_urls):
                 # Simple deterministic key for media id: hash of URL
                 media_id = hashlib.sha256(url.encode()).hexdigest()

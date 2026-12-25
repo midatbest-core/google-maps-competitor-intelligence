@@ -15,6 +15,14 @@ class ScrapeRunCompetitorResponse(BaseModel):
     posts_discovered: int
     new_posts: int
     duplicates_skipped: int
+    posts_failed: int = 0
+    reason_code: Optional[str] = None
+    review_status: Optional[str] = None
+    reviews_discovered: int = 0
+    new_reviews: int = 0
+    review_error: Optional[str] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
     error_message: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)

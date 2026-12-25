@@ -70,7 +70,7 @@ def get_analysis_service(db: Session = Depends(get_db), ws: Workspace = Depends(
     return AnalysisService(db, get_ai_provider(), get_embedding_provider(), ws)
 
 def get_discovery_service(db: Session = Depends(get_db), ws: Workspace = Depends(get_current_workspace)) -> DiscoveryService:
-    return DiscoveryService(db, ws)
+    return DiscoveryService(db, workspace=ws)
 
 def get_generation_service(db: Session = Depends(get_db), ws: Workspace = Depends(get_current_workspace)) -> GenerationService:
     return GenerationService(db, get_ai_provider(), get_embedding_provider(), None, ws)

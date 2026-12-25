@@ -28,19 +28,50 @@ api.interceptors.response.use(
   }
 );
 
-export const getProjects = () => api.get('/projects');
-export const getProject = (id: string) => api.get(`/projects/${id}`);
-export const createProject = (data: { name: string, description?: string }) => api.post('/projects', data);
-export const updateProject = (id: string, data: { name?: string, description?: string, own_business_id?: string }) => api.patch(`/projects/${id}`, data);
-export const getProjectSummary = (id: string) => api.get(`/projects/${id}/summary`);
+// --- Projects ---------------------------------------------------------------
+
+export interface Project {
+  id: string;
+  name: string;
+  description?: string | null;
+  own_business_id?: string | null;
+}
+
+export interface ProjectSummary {
+  project: Project;
+  competitor_count: number;
+  post_count: number;
+  review_count: number;
+  generated_content_count: number;
+  intelligence_count: number;
+  latest_scrape?: string | null;
+  latest_scrape_status?: string | null;
+  latest_scrape_at: string | null;
+  discovery_count: number;
+}
+
+export const getProjects = () => api.get<Project[]>('/projects', { params: { limit: 500 } });
+export const createProject = (data: { name: string; description?: string }) => api.post<Project>('/projects', data);
+export const updateProject = (id: string, data: { name?: string; description?: string | null; own_business_id?: string | null }) =>
+  api.patch<Project>(`/projects/${id}`, data);
+export const deleteProject = (id: string) => api.delete(`/projects/${id}`);
+export const getProjectSummary = (id: string) => api.get<ProjectSummary>(`/projects/${id}/summary`);
+
+/** Collections, analysis and drafts wait while the background worker is away. */
+export const getWorker = () => api.get<{ worker: 'running' | 'not running' }>('/health/worker');
+
+// --- Competitors ------------------------------------------------------------
 
 export interface BusinessProfile {
   id: string;
   business_name: string;
-  google_maps_url?: string;
-  canonical_source_id?: string;
-  address?: string;
-  category?: string;
+  google_maps_url?: string | null;
+  address?: string | null;
+  category?: string | null;
+  rating?: number | null;
+  review_count?: number | null;
+  phone?: string | null;
+  website?: string | null;
 }
 
 export interface Competitor {
@@ -48,426 +79,352 @@ export interface Competitor {
   project_id: string;
   business_id: string;
   is_active: boolean;
-  business?: BusinessProfile;
+  business?: BusinessProfile | null;
 }
 
-export interface DirectCompetitorCreate {
-  source_identifier?: string;
-  source_url?: string;
-  business_name: string;
-  category?: string;
-  address?: string;
-  locality?: string;
-  latitude?: number;
-  longitude?: number;
-  rating?: number;
-  review_count?: number;
-  phone?: number;
-  website?: string;
-}
+export const getProjectCompetitors = (projectId: string) => api.get<Competitor[]>(`/projects/${projectId}/competitors`);
+export const addDirectCompetitor = (projectId: string, data: { business_name: string; source_url?: string; address?: string }) =>
+  api.post<Competitor>(`/projects/${projectId}/competitors/direct`, data);
+export const deleteProjectCompetitor = (projectId: string, competitorId: string) =>
+  api.delete(`/projects/${projectId}/competitors/${competitorId}`);
+
+// --- Discovery --------------------------------------------------------------
 
 export interface DiscoveryRun {
   id: string;
-  project_id: string;
-  query?: string;
+  query?: string | null;
+  location?: string | null;
+  latitude?: number | null;
+  longitude?: number | null;
+  radius?: number | null;
+  status: 'QUEUED' | 'RUNNING' | 'SUCCESS' | 'FAILED';
+  started_at?: string | null;
+  completed_at?: string | null;
+  total_candidates: number;
+  duplicates_skipped: number;
+  outside_radius: number;
+  closed_skipped: number;
+  max_results?: number | null;
+  more_available: boolean;
+  error_message?: string | null;
+}
+
+export interface DiscoveryRequest {
+  query: string;
   location?: string;
   latitude?: number;
   longitude?: number;
-  radius?: number;
-  category?: string;
-  status: string;
-  started_at?: string;
-  completed_at?: string;
-  total_candidates: number;
-  duplicates_skipped: number;
-  error_message?: string;
+  radius: number;
+  max_results: number;
 }
 
 export interface DiscoveryCandidate {
   id: string;
   discovery_run_id: string;
-  source_identifier?: string;
-  source_url?: string;
+  source_url?: string | null;
   business_name: string;
-  category?: string;
-  address?: string;
-  locality?: string;
-  latitude?: number;
-  longitude?: number;
-  rating?: number;
-  review_count?: number;
-  phone?: string;
-  website?: string;
-  status: string;
-  relevance_score?: number;
-  distance_km?: number;
+  category?: string | null;
+  address?: string | null;
+  rating?: number | null;
+  review_count?: number | null;
+  website?: string | null;
+  status: 'NEW' | 'SELECTED' | 'ALREADY_COMPETITOR' | 'REJECTED' | 'OWN_BUSINESS';
+  relevance_score?: number | null;
+  distance_km?: number | null;
 }
 
-export const getProjectCompetitors = (projectId: string) => api.get<Competitor[]>(`/projects/${projectId}/competitors`);
-export const addDirectCompetitor = (projectId: string, data: DirectCompetitorCreate) => api.post<Competitor>(`/projects/${projectId}/competitors/direct`, data);
-export const deleteProjectCompetitor = (projectId: string, competitorId: string) => api.delete(`/projects/${projectId}/competitors/${competitorId}`);
-
-export const startDiscovery = (projectId: string, data: Record<string, string | number | boolean | undefined>) => api.post<DiscoveryRun>(`/projects/${projectId}/discovery`, data);
+const candidates = (projectId: string) => `/projects/${projectId}/discovery-candidates`;
+export const startDiscovery = (projectId: string, data: DiscoveryRequest) => api.post<DiscoveryRun>(`/projects/${projectId}/discovery`, data);
 export const getDiscoveryRuns = (projectId: string) => api.get<DiscoveryRun[]>(`/projects/${projectId}/discovery-runs`);
-export const getDiscoveryRun = (projectId: string, runId: string) => api.get<DiscoveryRun>(`/projects/${projectId}/discovery-runs/${runId}`);
-export const getDiscoveryCandidates = (projectId: string, skip = 0, limit = 50) => api.get<DiscoveryCandidate[]>(`/projects/${projectId}/discovery-candidates`, { params: { skip, limit } });
-export const selectDiscoveryCandidate = (projectId: string, candidateId: string) => api.post<Competitor>(`/projects/${projectId}/discovery-candidates/${candidateId}/select`);
-export const unselectDiscoveryCandidate = (projectId: string, candidateId: string) => api.post<DiscoveryCandidate>(`/projects/${projectId}/discovery-candidates/${candidateId}/unselect`);
-export const rejectDiscoveryCandidate = (projectId: string, candidateId: string) => api.post<DiscoveryCandidate>(`/projects/${projectId}/discovery-candidates/${candidateId}/reject`);
-export const deleteDiscoveryCandidate = (projectId: string, candidateId: string) => api.delete(`/projects/${projectId}/discovery-candidates/${candidateId}`);
-export const bulkSelectDiscoveryCandidates = (projectId: string, candidateIds: string[]) =>
-  api.post<Competitor[]>(`/projects/${projectId}/discovery-candidates/bulk-select`, { candidate_ids: candidateIds });
-export const bulkRejectDiscoveryCandidates = (projectId: string, candidateIds: string[]) =>
-  api.post<DiscoveryCandidate[]>(`/projects/${projectId}/discovery-candidates/bulk-reject`, { candidate_ids: candidateIds });
-export const bulkDeleteDiscoveryCandidates = (projectId: string, candidateIds: string[]) =>
-  api.post<{ deleted: number }>(`/projects/${projectId}/discovery-candidates/bulk-delete`, { candidate_ids: candidateIds });
+export const resumeDiscovery = (projectId: string, runId: string) => api.post<DiscoveryRun>(`/projects/${projectId}/discovery-runs/${runId}/resume`);
+export const getDiscoveryCandidates = (projectId: string) =>
+  api.get<DiscoveryCandidate[]>(candidates(projectId), { params: { limit: 500 } });
+export const bulkSelectCandidates = (projectId: string, ids: string[]) => api.post<Competitor[]>(`${candidates(projectId)}/bulk-select`, { candidate_ids: ids });
+export const bulkRejectCandidates = (projectId: string, ids: string[]) => api.post(`${candidates(projectId)}/bulk-reject`, { candidate_ids: ids });
+export const unselectCandidate = (projectId: string, id: string) => api.post(`${candidates(projectId)}/${id}/unselect`);
+
+// --- Collection -------------------------------------------------------------
 
 export interface ScrapeRunCompetitor {
   id: string;
   business_id: string;
-  business?: BusinessProfile;
+  business?: { id: string; business_name: string } | null;
   status: string;
   posts_discovered: number;
   new_posts: number;
   duplicates_skipped: number;
-  error_message?: string;
+  posts_failed: number;
+  reason_code?: string | null;
+  review_status?: string | null;
+  reviews_discovered: number;
+  new_reviews: number;
+  review_error?: string | null;
+  error_message?: string | null;
 }
 
 export interface ScrapeRun {
   id: string;
-  project_id: string;
-  run_number?: number;
-  display_name?: string;
-  start_time?: string;
-  end_time?: string;
+  run_number?: number | null;
+  start_time?: string | null;
+  end_time?: string | null;
   status: string;
   competitors_attempted: number;
   competitors_succeeded: number;
   competitors_failed: number;
-  competitor_runs?: ScrapeRunCompetitor[];
-  total_competitors?: number;
-  competitors_completed?: number;
-  competitors_remaining?: number;
-  currently_processing_index?: number;
-  currently_processing_name?: string;
-  estimated_remaining_seconds?: number;
-  estimated_remaining_formatted?: string;
+  competitor_runs?: ScrapeRunCompetitor[] | null;
+  total_competitors?: number | null;
+  competitors_completed?: number | null;
+  currently_processing_name?: string | null;
+  estimated_remaining_formatted?: string | null;
 }
 
-export const startScrape = (projectId: string, config?: any) => api.post<ScrapeRun>(`/projects/${projectId}/scrape`, undefined, config);
-export const getScrapeRuns = (projectId: string, config?: any) => api.get<ScrapeRun[]>(`/projects/${projectId}/scrape-runs`, config);
-export const getScrapeRun = (runId: string, config?: any) => api.get<ScrapeRun>(`/scrape-runs/${runId}`, config);
-export const resumeScrapeRun = (runId: string, config?: any) => api.post<ScrapeRun>(`/scrape-runs/${runId}/resume`, undefined, config);
-export const deleteScrapeRun = (projectId: string, runId: string, config?: any) => api.delete(`/projects/${projectId}/scrape-runs/${runId}`, config);
+export const ACTIVE_RUN = ['QUEUED', 'RUNNING', 'RETRYING'];
+export const startScrape = (projectId: string) => api.post<ScrapeRun>(`/projects/${projectId}/scrape`);
+export const getScrapeRuns = (projectId: string) => api.get<ScrapeRun[]>(`/projects/${projectId}/scrape-runs`);
+export const getScrapeRun = (runId: string) => api.get<ScrapeRun>(`/scrape-runs/${runId}`);
+export const resumeScrapeRun = (runId: string) => api.post<ScrapeRun>(`/scrape-runs/${runId}/resume`);
+export const cancelScrapeRun = (runId: string) => api.post<ScrapeRun>(`/scrape-runs/${runId}/cancel`);
+export const deleteScrapeRun = (projectId: string, runId: string) => api.delete(`/projects/${projectId}/scrape-runs/${runId}`);
 
-export const getDemoStatus = () => api.get<{ enabled: boolean; email?: string }>('/auth/demo-status');
-export const demoLogin = () => api.post<{ access_token: string; token_type: string }>('/auth/demo-login');
+// --- Posts ------------------------------------------------------------------
 
-
-
-
-
-// Posts and Analytics
-
-export interface AIAnalysisResult {
-  topic?: string;
-  subtopic?: string;
-  keywords: string[];
-  content_type?: string;
-  cta_type?: string;
-  offer_or_promotion?: string;
-  sentiment?: string;
-  summary?: string;
-  confidence?: number;
-}
-
-export interface PostMediaResponse {
-  id: string;
-  media_url?: string;
-  media_type?: string;
-  mime_type?: string;
-  width?: number;
-  height?: number;
-  file_size?: number;
-}
-
-export interface BusinessInfoResponse {
-  id: string;
-  business_name: string;
-}
-
-export interface PostResponse {
+export interface Post {
   id: string;
   business_id: string;
-  business: BusinessInfoResponse;
-  source_url?: string;
-  text_content?: string;
-  published_date?: string;
+  business: { id: string; business_name: string };
+  source_url?: string | null;
+  text_content?: string | null;
+  published_date?: string | null;
+  published_precision?: string | null;
   scraped_date: string;
-  analysis?: AIAnalysisResult;
-  media: PostMediaResponse[];
+  /** Only this workspace sees it, and may delete it. */
+  added_by_hand: boolean;
+  analysis?: {
+    topic?: string | null;
+    keywords: string[];
+    content_type?: string | null;
+    cta_type?: string | null;
+    offer_or_promotion?: string | null;
+    summary?: string | null;
+  } | null;
+  media: { id: string; media_url?: string | null }[];
 }
 
-export interface PostListResponse {
-  items: PostResponse[];
+export interface Paged<T> {
+  items: T[];
   total: number;
   page: number;
   page_size: number;
   pages: number;
 }
 
-export const getProjectPosts = (projectId: string, params?: Record<string, string | number | boolean | undefined>) => api.get<PostListResponse>(`/projects/${projectId}/posts`, { params });
-export const getProjectPost = (projectId: string, postId: string) => api.get<PostResponse>(`/projects/${projectId}/posts/${postId}`);
-
-export interface TopicFrequency {
-  topic: string;
-  count: number;
-  percentage?: number;
+export interface SimilarPosts {
+  available: boolean;
+  items: { id: string; business_name: string; text_content?: string | null; published_date?: string | null; source_url?: string | null; similarity: number }[];
 }
 
-export interface CompetitorTopicCoverage {
-  topic: string;
+export type Params = Record<string, string | number | boolean | undefined>;
+export const getProjectPosts = (projectId: string, params?: Params) => api.get<Paged<Post>>(`/projects/${projectId}/posts`, { params });
+export const getProjectPost = (projectId: string, postId: string) => api.get<Post>(`/projects/${projectId}/posts/${postId}`);
+export const addPost = (projectId: string, data: { business_id: string; text: string; published_date: string | null }) =>
+  api.post<Post>(`/projects/${projectId}/posts`, data);
+export const deletePost = (projectId: string, postId: string) => api.delete(`/projects/${projectId}/posts/${postId}`);
+export const getSimilarPosts = (projectId: string, postId: string) => api.get<SimilarPosts>(`/projects/${projectId}/posts/${postId}/similar`);
+export const analyzeRemainingPosts = (projectId: string) => api.post<{ queued: number }>(`/projects/${projectId}/analysis`);
+
+// --- Comparison -------------------------------------------------------------
+
+export interface Comparison {
+  competitor_frequency: number;
+  project_frequency: number;
   competitor_count: number;
+  competitors_compared: number;
+  competitor_names: string[];
+  competitor_share: number;
+  own_share: number | null;
+  gap_score: number;
+  /** False when a compared business has too few posts for percentages to mean anything. */
+  share_reliable: boolean;
+  confidence: 'strong' | 'moderate' | 'weak';
+  evidence_post_ids: string[];
 }
 
-export interface KeywordFrequency {
-  keyword: string;
+export interface Activity {
+  business_id: string;
+  business_name: string;
+  is_own: boolean;
+  partial: boolean;
   count: number;
+  analyzed: number;
+  undated: number;
+  last_post_at: string | null;
+  days_since_last_post: number | null;
+  posts_per_week: number | null;
 }
 
-export interface ContentGaps {
-  topic_gaps: string[];
-  keyword_gaps: string[];
-}
-
-export interface DetailedTopicGap {
-  topic: string;
-  competitor_frequency: number;
-  project_frequency: number;
-  gap_score: number;
-}
-
-export interface DetailedKeywordGap {
-  keyword: string;
-  competitor_frequency: number;
-  project_frequency: number;
-  gap_score: number;
-}
-
-export interface DetailedContentTypeGap {
-  content_type: string;
-  competitor_frequency: number;
-  project_frequency: number;
-  gap_score: number;
-}
-
-export interface AnalyticsSummaryResponse {
-  topics: TopicFrequency[];
-  competitor_coverage: CompetitorTopicCoverage[];
-  keywords: KeywordFrequency[];
-  publishing_patterns: {
-    posts_per_competitor: Record<string, unknown>[];
+export interface Analytics {
+  coverage: {
+    days: number | null;
+    posts: number;
+    posts_analyzed: number;
+    posts_image_only: number;
+    own_posts: number;
+    own_posts_analyzed: number;
+    competitors: number;
+    competitors_with_posts: number;
+    last_collected_at: string | null;
+    warnings: string[];
   };
-  content_gaps: ContentGaps;
-  detailed_topic_gaps: DetailedTopicGap[];
-  detailed_keyword_gaps: DetailedKeywordGap[];
-  detailed_content_type_gaps: DetailedContentTypeGap[];
+  topics: { topic: string; count: number }[];
+  publishing_patterns: { posts_per_competitor: Activity[] };
+  timeline: { unit: 'week' | 'month'; periods: { start: string; counts: Record<string, number> }[]; too_vague: number };
+  matrix: { topics: string[]; rows: { business_id: string; business_name: string; is_own: boolean; analyzed: number; shares: (number | null)[]; counts: number[] }[]; share_reliable: boolean };
+  detailed_topic_gaps: (Comparison & { topic: string })[];
+  detailed_keyword_gaps: (Comparison & { keyword: string })[];
+  detailed_content_type_gaps: (Comparison & { content_type: string })[];
+  calls_to_action: (Comparison & { label: string })[];
+  offers: (Comparison & { label: string })[];
 }
 
-export const getAnalyticsSummary = (projectId: string) => api.get<AnalyticsSummaryResponse>(`/projects/${projectId}/analytics/summary`);
+export interface Changes {
+  days: number;
+  businesses: { business_id: string; business_name: string; is_own: boolean; comparable: boolean; before: number | null; after: number }[];
+  topics: { topic: string; before: number; after: number; before_share: number; after_share: number; change: number; evidence_post_ids: string[] }[];
+  posts_before: number;
+  posts_after: number;
+  enough_data: boolean;
+}
 
-// Generation
+export const getAnalytics = (projectId: string, days?: number) => api.get<Analytics>(`/projects/${projectId}/analytics/summary`, { params: { days } });
+export const getChanges = (projectId: string, days: number) => api.get<Changes>(`/projects/${projectId}/analytics/changes`, { params: { days } });
+
+// --- Content ----------------------------------------------------------------
 
 export interface GenerationRequest {
   generation_type: 'IDEA' | 'FULL';
-  workflow_mode?: 'MARKETING_OPPORTUNITIES' | 'CREATE_CONTENT';
-  count?: number;
+  workflow_mode: 'MARKETING_OPPORTUNITIES' | 'CREATE_CONTENT';
   topic?: string;
   content_type?: string;
   keywords?: string[];
-  cta_style?: string;
   campaign_context?: string;
-  context_type?: 'topic' | 'keyword' | 'content_type' | 'competitor_post' | 'marketing_opportunity';
+  context_type?: string;
   context_value?: string;
   context_generation_id?: string;
 }
 
-export interface RegenerateRequest {
-  regeneration_reason?: string;
-}
-
-export interface GeneratedContentResponse {
+export interface Draft {
   id: string;
-  project_id: string;
   generation_type: 'IDEA' | 'FULL';
-  topic?: string;
-  generated_idea?: string;
-  full_copy?: string;
-  keywords?: string[];
-  cta?: string;
-  image_concept?: string;
-  content_type?: string;
-  provider?: string;
-  model_name?: string;
-  prompt_version?: string;
+  topic?: string | null;
+  generated_idea?: string | null;
+  full_copy?: string | null;
+  cta?: string | null;
+  image_concept?: string | null;
+  content_type?: string | null;
   status: 'QUEUED' | 'RUNNING' | 'SUCCESS' | 'FAILED' | 'REJECTED_DUPLICATE';
-  error_message?: string;
+  error_message?: string | null;
   created_at: string;
-  updated_at: string;
-  parent_generation_id?: string;
-  regeneration_reason?: string;
   source_context?: {
     workflow_mode?: string;
     rationale?: string;
     title?: string;
-    evidence?: { post_ids?: string[]; posts?: Array<Record<string, unknown>>; intelligence_status?: string; [key: string]: unknown };
-    [key: string]: unknown;
-  };
+    check_before_publishing?: string[];
+    too_long?: boolean;
+    evidence?: { post_ids?: string[] };
+  } | null;
 }
 
-export const startGeneration = (projectId: string, data: GenerationRequest) => api.post<GeneratedContentResponse[]>(`/projects/${projectId}/content/generate`, data);
-export const regenerateContent = (projectId: string, contentId: string, data: RegenerateRequest) => api.post<GeneratedContentResponse>(`/projects/${projectId}/content/${contentId}/regenerate`, data);
-export const retryGeneration = (projectId: string, contentId: string) => api.post<GeneratedContentResponse>(`/projects/${projectId}/content/${contentId}/retry`);
-export const getGenerations = (projectId: string, skip = 0, limit = 50) => api.get<GeneratedContentResponse[]>(`/projects/${projectId}/content`, { params: { skip, limit } });
-export const getGeneration = (projectId: string, contentId: string) => api.get<GeneratedContentResponse>(`/projects/${projectId}/content/${contentId}`);
-export interface GenerationPostSource { id: string; business_name: string; date?: string; summary: string; topic?: string; content_type?: string; }
-export const getGenerationPostSources = (projectId: string) => api.get<GenerationPostSource[]>(`/projects/${projectId}/content/intelligence/posts`);
+export interface PostSource { id: string; business_name: string; summary: string }
 
-export default api;
+export const startGeneration = (projectId: string, data: GenerationRequest) => api.post<Draft[]>(`/projects/${projectId}/content/generate`, data);
+export const regenerateContent = (projectId: string, id: string, reason: string) =>
+  api.post<Draft>(`/projects/${projectId}/content/${id}/regenerate`, { regeneration_reason: reason || undefined });
+export const retryGeneration = (projectId: string, id: string) => api.post<Draft>(`/projects/${projectId}/content/${id}/retry`);
+export const getDrafts = (projectId: string, limit: number) => api.get<Draft[]>(`/projects/${projectId}/content`, { params: { limit } });
+export const getPostSources = (projectId: string) => api.get<PostSource[]>(`/projects/${projectId}/content/intelligence/posts`);
 
-export interface ReviewIntelligence {
+// --- Reviews ----------------------------------------------------------------
+
+export interface Review {
   id: string;
-  project_id: string;
-  business_id: string;
+  business_name?: string | null;
+  source: string;
+  author_name?: string | null;
+  rating?: number | null;
+  text?: string | null;
+  published_at?: string | null;
+  relative_time_description?: string | null;
+  response_text?: string | null;
+}
+
+export interface ReviewAnalysis {
   reviews_analyzed_count: number;
-  overall_sentiment?: string;
-  positive_percentage?: number;
-  neutral_percentage?: number;
-  negative_percentage?: number;
-  average_rating?: number;
-  praise_themes?: string[];
-  complaint_themes?: string[];
-  pain_points?: string[];
-  customer_needs?: string[];
-  frequently_mentioned_services?: string[];
-  strengths?: string[];
-  weaknesses?: string[];
-  business_opportunities?: string[];
-  recommended_actions?: string[];
-  analysis_provider?: string;
-  model_version?: string;
+  positive_percentage?: number | null;
+  neutral_percentage?: number | null;
+  negative_percentage?: number | null;
+  average_rating?: number | null;
+  praise_themes?: string[] | null;
+  complaint_themes?: string[] | null;
+  customer_needs?: string[] | null;
+  recommended_actions?: string[] | null;
+  evidence?: {
+    reviews: { ref: string; rating: number | null; when: string | null }[];
+    themes: Record<string, string[]>;
+    total_on_google: number | null;
+  } | null;
   analyzed_at: string;
 }
 
-export const getReviewIntelligence = (projectId: string) => api.get<ReviewIntelligence>(`/projects/${projectId}/review-intelligence`);
-export const analyzeReviewIntelligence = (projectId: string) => api.post<ReviewIntelligence>(`/projects/${projectId}/review-intelligence`);
+export const getProjectReviews = (projectId: string, params?: Params) => api.get<Paged<Review>>(`/projects/${projectId}/reviews`, { params });
+export const getReviewAnalysis = (projectId: string) => api.get<ReviewAnalysis | null>(`/projects/${projectId}/review-intelligence`);
+export const analyzeOwnReviews = (projectId: string) => api.post<ReviewAnalysis>(`/projects/${projectId}/review-intelligence`);
 
-// Reviews API
-export interface ReviewItem {
-  id: string;
-  business_id: string;
-  business_name?: string;
-  source: string;
-  source_id?: string;
-  author_name?: string;
-  author_photo_url?: string;
-  rating?: number;
-  text?: string;
-  language?: string;
-  published_at?: string;
-  relative_time_description?: string;
-  response_text?: string;
-  sentiment?: string;
-  aspects?: string[];
-  created_at: string;
-}
+// --- Reports ----------------------------------------------------------------
 
-export interface ReviewListResponse {
-  items: ReviewItem[];
-  total: number;
-  page: number;
-  page_size: number;
-  pages: number;
-}
-
-export const getProjectReviews = (projectId: string, params?: Record<string, string | number | boolean | undefined>) =>
-  api.get<ReviewListResponse>(`/projects/${projectId}/reviews`, { params });
-
-// Combined Intelligence API
-export interface SupportingEvidence {
+export interface Evidence {
   source_type: 'post' | 'review';
+  source_id?: string;
   business_name?: string;
   quote_or_summary: string;
+  url?: string | null;
+  date?: string | null;
+  rating?: number | null;
 }
 
-export interface ActionableRecommendation {
-  title: string;
-  description: string;
-  category: string;
-  rationale: string;
-  priority: 'HIGH' | 'MEDIUM' | 'LOW';
-  supporting_evidence: SupportingEvidence[];
-}
+type Cited<T> = T & { supporting_evidence?: Evidence[] };
 
-export interface StrategicDisconnect {
-  competitor_name: string;
-  advertised_promise: string;
-  customer_reality: string;
-  opportunity: string;
-  recommended_action: string;
-}
-
-export interface CompetitorInsightItem {
-  competitor_name: string;
-  strengths: string[];
-  weaknesses: string[];
-  customer_sentiment: string;
-  recurring_complaints: string[];
-  marketing_patterns: string[];
-  positioning: string;
-}
-
-export interface MarketingIntelligenceSection {
-  frequently_promoted_topics: string[];
-  common_offers: string[];
-  posting_frequency: string;
-  content_formats: string[];
-  effective_ctas: string[];
-}
-
-export interface ContentIdeaItem {
-  title: string;
-  hook: string;
-  angle: string;
-  suggested_format: string;
-  target_audience: string;
-  evidence_backed_reason: string;
-}
-
-export interface CombinedIntelligenceReport {
+export interface Report {
   id: string;
-  project_id: string;
   posts_analyzed: number;
   reviews_analyzed: number;
   competitors_analyzed: number;
-  competitor_insights?: CompetitorInsightItem[];
-  marketing_intelligence?: MarketingIntelligenceSection;
-  strategic_disconnects?: StrategicDisconnect[];
-  business_opportunities?: string[];
-  actionable_recommendations?: ActionableRecommendation[];
-  content_ideas?: ContentIdeaItem[];
-  provider?: string;
-  model_name?: string;
-  status: string;
-  error_message?: string;
+  competitor_insights?: Cited<{
+    competitor_name: string; strengths: string[]; weaknesses: string[]; customer_sentiment?: string;
+    recurring_complaints: string[]; marketing_patterns: string[]; positioning: string;
+  }>[] | null;
+  strategic_disconnects?: Cited<{
+    competitor_name: string; advertised_promise: string; customer_reality: string; opportunity: string; recommended_action: string;
+  }>[] | null;
+  // Reports from before evidence was required hold plain sentences here.
+  business_opportunities?: (string | Cited<{ opportunity: string }>)[] | null;
+  actionable_recommendations?: Cited<{
+    title: string; description: string; category: string; rationale: string; priority: 'HIGH' | 'MEDIUM' | 'LOW';
+  }>[] | null;
+  content_ideas?: Cited<{
+    title: string; hook: string; angle: string; suggested_format: string; target_audience: string; evidence_backed_reason: string;
+  }>[] | null;
+  coverage?: { warnings: string[] } | null;
+  status: 'COMPLETED' | 'FAILED';
+  error_message?: string | null;
   created_at: string;
 }
 
-export const getProjectIntelligence = (projectId: string) =>
-  api.get<CombinedIntelligenceReport>(`/projects/${projectId}/intelligence`);
+export const createReport = (projectId: string) => api.post<Report>(`/projects/${projectId}/intelligence/analyze`);
+export const getReports = (projectId: string) => api.get<Report[]>(`/projects/${projectId}/intelligence/history`, { params: { limit: 20 } });
 
-export const generateProjectIntelligence = (projectId: string) =>
-  api.post<CombinedIntelligenceReport>(`/projects/${projectId}/intelligence/analyze`);
+// --- Demo sign-in -----------------------------------------------------------
 
-export const getProjectIntelligenceHistory = (projectId: string) =>
-  api.get<CombinedIntelligenceReport[]>(`/projects/${projectId}/intelligence/history`);
+export const getDemoStatus = () => api.get<{ enabled: boolean; email?: string }>('/auth/demo-status');
+export const demoLogin = () => api.post<{ access_token: string; token_type: string }>('/auth/demo-login');
+
+export default api;

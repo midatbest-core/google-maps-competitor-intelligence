@@ -1,120 +1,103 @@
 import logging
+from datetime import datetime, timezone
 from typing import Optional
+
 from sqlalchemy.orm import Session
-from app.core.config import settings
+
 from app.models.profile import BusinessProfile
-from app.providers.places.google import GooglePlacesClient
-from app.scraper.google_maps.review_scraper import GoogleMapsReviewScraper
-from app.scraper.gosom import GosomScraperAdapter
-from app.scraper.schemas import ExtractedReview
+from app.providers.reviews.base import ReviewSource
+from app.scraper.schemas import ReviewScrapeResult
 from app.services.review_ingestion_service import ReviewIngestionService
 
 logger = logging.getLogger(__name__)
+
 
 class ReviewCollectionSummary:
     def __init__(self):
         self.reviews_discovered = 0
         self.new_reviews = 0
         self.duplicates_skipped = 0
-        self.status = "SUCCESS" # "SUCCESS", "NO_DATA", "PARTIAL_SUCCESS", "FAILED"
+        self.failed = 0
+        self.status = "SUCCESS"  # SUCCESS, NO_DATA, VERIFICATION_REQUIRED or ERROR
         self.error_message: Optional[str] = None
 
+
 class ReviewCollectorService:
+    """Fetches reviews from one source and stores them."""
+
     def __init__(
         self,
         db: Session,
-        places_client: Optional[GooglePlacesClient] = None,
-        review_scraper: Optional[GoogleMapsReviewScraper] = None,
-        gosom_adapter: Optional[GosomScraperAdapter] = None,
+        source: Optional[ReviewSource] = None,
+        review_scraper=None,
         ingestion_service: Optional[ReviewIngestionService] = None,
     ):
+        """review_scraper is any object with scrape_reviews(url, max_reviews=...)."""
+        if source is None and review_scraper is None:
+            raise ValueError("A review source is required")
         self.db = db
-        self.places_client = places_client or (
-            GooglePlacesClient(
-                settings.GOOGLE_PLACES_API_KEY,
-                timeout_seconds=settings.GOOGLE_PLACES_TIMEOUT_SECONDS,
-            )
-            if getattr(settings, "GOOGLE_PLACES_API_KEY", None)
-            else None
-        )
+        self.source = source
         self.review_scraper = review_scraper
-        self.gosom_adapter = gosom_adapter or GosomScraperAdapter()
         self.ingestion_service = ingestion_service or ReviewIngestionService(db)
 
+    async def _fetch(self, business: BusinessProfile, limit: int) -> ReviewScrapeResult:
+        if self.source is not None:
+            return await self.source.collect(business)
+        if not business.google_maps_url:
+            return ReviewScrapeResult(status="ERROR", error_message="The business has no Google Maps link")
+        return await self.review_scraper.scrape_reviews(business.google_maps_url, max_reviews=limit)
+
     async def collect_reviews_for_business(
-        self,
-        business: BusinessProfile,
-        max_browser_reviews: int = 50
+        self, business: BusinessProfile, max_browser_reviews: int = 50
     ) -> ReviewCollectionSummary:
         summary = ReviewCollectionSummary()
-        collected_reviews: list[ExtractedReview] = []
-
-        # 1. Try Browser-Based Scraper if URL is available
-        if business.google_maps_url:
-            # Check if gosom is configured first
-            if self.gosom_adapter.is_available():
-                logger.info(f"Using gosom runner for {business.business_name}")
-                gosom_res = await self.gosom_adapter.scrape_reviews(business.google_maps_url)
-                if gosom_res.status == "SUCCESS":
-                    collected_reviews.extend(gosom_res.reviews)
-
-            # If no reviews yet from gosom, use native Playwright review scraper
-            if not collected_reviews:
-                scraper = self.review_scraper or GoogleMapsReviewScraper()
-                try:
-                    logger.info(f"Using native Playwright review scraper for {business.business_name}")
-                    scrape_res = await scraper.scrape_reviews(business.google_maps_url, max_reviews=max_browser_reviews)
-                    if scrape_res.status == "SUCCESS":
-                        collected_reviews.extend(scrape_res.reviews)
-                    elif scrape_res.status == "VERIFICATION_REQUIRED":
-                        summary.status = "VERIFICATION_REQUIRED"
-                        summary.error_message = scrape_res.error_message
-                        return summary
-                finally:
-                    if not self.review_scraper:
-                        await scraper.close()
-
-        # 2. Try Google Places API (if configured)
-        if self.places_client and getattr(settings, "GOOGLE_PLACES_API_KEY", None):
-            try:
-                places_res = await self.places_client.fetch_reviews(
-                    business_name=business.business_name,
-                    address=business.address,
-                    canonical_source_id=business.canonical_source_id,
-                    google_maps_url=business.google_maps_url
-                )
-                for pr in places_res.reviews:
-                    rating = pr.get("rating")
-                    collected_reviews.append(ExtractedReview(
-                        source_id=pr.get("name"),
-                        author_name=pr.get("authorAttribution", {}).get("displayName") or pr.get("author_name"),
-                        author_photo_url=pr.get("authorAttribution", {}).get("photoUri"),
-                        rating=float(rating) if rating is not None else None,
-                        text=pr.get("text", {}).get("text") if isinstance(pr.get("text"), dict) else pr.get("text"),
-                        relative_time_description=pr.get("relativePublishTimeDescription"),
-                        source="google_places_api"
-                    ))
-            except Exception as e:
-                logger.warning(f"Google Places API review fetch failed for {business.business_name}: {e}")
-
-        summary.reviews_discovered = len(collected_reviews)
-
-        if not collected_reviews:
-            if summary.status != "VERIFICATION_REQUIRED":
-                summary.status = "NO_DATA"
+        try:
+            result = await self._fetch(business, max_browser_reviews)
+        except Exception as exc:
+            logger.exception("Review collection failed for business %s", business.id)
+            summary.status = "ERROR"
+            summary.error_message = f"Reviews could not be collected ({type(exc).__name__})."
             return summary
 
-        # 3. Ingest collected reviews into database
-        for r_data in collected_reviews:
-            ingest_res = self.ingestion_service.ingest_review(business.id, r_data)
-            if ingest_res.status == "NEW_REVIEW":
-                summary.new_reviews += 1
-            elif ingest_res.status == "DUPLICATE":
-                summary.duplicates_skipped += 1
+        summary.status = result.status
+        summary.error_message = result.error_message
+        summary.reviews_discovered = len(result.reviews)
+        if result.status not in ("SUCCESS", "NO_DATA"):
+            return summary
 
-        summary.status = "SUCCESS"
+        self._update_place(business, result)
+        for review in result.reviews:
+            outcome = self.ingestion_service.ingest_review(business.id, review).status
+            if outcome == "NEW_REVIEW":
+                summary.new_reviews += 1
+            elif outcome == "FAILED":
+                summary.failed += 1
+            else:
+                summary.duplicates_skipped += 1
+        if summary.failed:
+            summary.status = "ERROR"
+            summary.error_message = f"{summary.failed} of {len(result.reviews)} reviews could not be saved."
         return summary
+
+    def _update_place(self, business: BusinessProfile, result: ReviewScrapeResult) -> None:
+        if result.average_rating is not None or result.total_review_count is not None:
+            business.rating = result.average_rating
+            business.review_count = result.total_review_count
+            business.details_fetched_at = datetime.now(timezone.utc)
+        if result.place_id and result.place_id != business.canonical_source_id:
+            taken = (
+                self.db.query(BusinessProfile.id)
+                .filter(
+                    BusinessProfile.canonical_source_id == result.place_id,
+                    BusinessProfile.id != business.id,
+                )
+                .first()
+            )
+            if taken:
+                logger.warning("Place %s already belongs to business %s", result.place_id, taken.id)
+            else:
+                business.canonical_source_id = result.place_id
+        self.db.commit()
 
     # Alias for compatibility with worker callers
     collect_for_business = collect_reviews_for_business
-

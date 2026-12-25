@@ -1,4 +1,6 @@
-from sqlalchemy.orm import Session
+from sqlalchemy import select
+from sqlalchemy.orm import Session, aliased
+from app.models.post import Post
 from app.models.analysis import AIAnalysis, PostEmbedding, IntelligenceReport
 from app.schemas.analysis import AIAnalysisResult
 from typing import Optional, List
@@ -21,6 +23,18 @@ class AnalysisRepository:
         self.db.add(analysis)
         self.db.commit()
         return analysis
+
+def latest_analysis():
+    """Join condition for the newest analysis of a post. Joining all of them repeats the post."""
+    newest = aliased(AIAnalysis)
+    return AIAnalysis.id == (
+        select(newest.id)
+        .where(newest.post_id == Post.id)
+        .order_by(newest.analyzed_at.desc(), newest.id.desc())
+        .limit(1)
+        .correlate(Post)
+        .scalar_subquery()
+    )
 
 class EmbeddingRepository:
     def __init__(self, db: Session):

@@ -252,6 +252,11 @@ async def test_start_scrape_returns_503_when_redis_unavailable(test_setup, db):
     """
     client = TestClient(app)
     project_id = test_setup["project"].id
+    rival = BusinessProfile(id=str(uuid4()), business_name="Rival Cafe")
+    db.add(rival)
+    db.flush()
+    db.add(ProjectCompetitor(project_id=project_id, business_id=rival.id))
+    db.commit()
 
     with patch("app.api.routes.get_redis_pool", side_effect=Exception("Redis connection refused")):
         resp = client.post(

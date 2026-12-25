@@ -43,6 +43,19 @@ def setup_db():
     yield
     Base.metadata.drop_all(bind=engine)
 
+def add_competitor(project_id):
+    response = client.post(
+        f"/projects/{project_id}/competitors",
+        json={"business_name": "Rival", "google_maps_url": "https://maps.google.com/?cid=42"},
+    )
+    assert response.status_code == 201
+
+def test_a_project_without_competitors_cannot_be_collected():
+    project_id = client.post("/projects", json={"name": "Empty"}).json()["id"]
+    response = client.post(f"/projects/{project_id}/scrape")
+    assert response.status_code == 422
+    assert client.get(f"/projects/{project_id}/scrape-runs").json() == []
+
 def test_scrape_api_authorization():
     global mock_workspace
 
@@ -50,6 +63,7 @@ def test_scrape_api_authorization():
     create_res = client.post("/projects", json={"name": "Scrape Project"})
     assert create_res.status_code == 201
     proj_id = create_res.json()["id"]
+    add_competitor(proj_id)
 
     start_res = client.post(f"/projects/{proj_id}/scrape")
     assert start_res.status_code == 202
@@ -108,6 +122,7 @@ def test_delete_scrape_run():
     # Create project
     create_res = client.post("/projects", json={"name": "Delete Run Test Project"})
     proj_id = create_res.json()["id"]
+    add_competitor(proj_id)
 
     # Add run
     start_res = client.post(f"/projects/{proj_id}/scrape")

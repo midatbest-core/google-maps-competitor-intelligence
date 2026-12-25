@@ -208,6 +208,22 @@ async def test_timeout_is_reported_as_safe_provider_error():
 
 
 @pytest.mark.asyncio
+async def test_a_report_gets_more_time_than_a_single_post():
+    waits = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        waits.append(request.extensions["timeout"]["read"])
+        return httpx.Response(400, json={})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = GeminiProvider("test-key", http_client=client)
+        for call in (provider.generate_content, provider.generate_combined_intelligence):
+            with pytest.raises(GeminiAPIError):
+                await call("Write")
+    assert waits == [30.0, 90.0]
+
+
+@pytest.mark.asyncio
 async def test_malformed_or_schema_invalid_responses_are_rejected():
     responses = [
         httpx.Response(200, json={"candidates": []}),
@@ -306,7 +322,12 @@ async def test_review_service_analyzes_reviews_fetched_by_places_client(db):
     assert "Rating: 3 - Service was slow" in prompt
     assert intelligence.reviews_analyzed_count == 2
     assert intelligence.overall_sentiment == "positive"
-    assert intelligence.positive_percentage == 80
+    # Calculated from the ratings (one 5, one 3), not taken from the AI's own figure of 80.
+    assert intelligence.positive_percentage == 50
+    assert intelligence.neutral_percentage == 50
+    # The AI pointed to no review for this theme, so it is not shown.
+    assert intelligence.praise_themes == []
+    assert intelligence.evidence["themes_removed"] == 7
     assert intelligence.analysis_provider == "gemini"
     assert intelligence.model_version == "gemini-3.5-flash-lite"
 

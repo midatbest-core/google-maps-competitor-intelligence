@@ -8,6 +8,13 @@ logger = logging.getLogger(__name__)
 class PostLocator:
     @staticmethod
     def locate(soup: BeautifulSoup) -> List[BeautifulSoup]:
+        """The containers of all posts, without parts of a post that carry the same marker."""
+        found = PostLocator._locate(soup)
+        markers = {id(item) for item in found}
+        return [item for item in found if not any(id(parent) in markers for parent in item.parents)]
+
+    @staticmethod
+    def _locate(soup: BeautifulSoup) -> List[BeautifulSoup]:
         """
         Locates update/post containers within the parsed HTML.
 
@@ -54,12 +61,12 @@ class PostLocator:
             # Walk up to find the container
             container = owner_header.parent
             for _ in range(5):
-                if container and container.find(class_=lambda c: c and ("waIsr" in c or "SBD2Rc" in c)):
+                if container and container.find(class_=lambda c: c and "SBD2Rc" in c):
                     break
                 container = container.parent if container else None
             
             if container:
-                items = container.find_all("div", class_=lambda c: c and ("SBD2Rc" in c or "waIsr" in c))
+                items = container.find_all("div", class_=lambda c: c and "SBD2Rc" in c)
                 if items:
                     logger.debug(f"Strategy 4 (From the owner) found {len(items)} items")
                     return items
@@ -105,15 +112,8 @@ class PostLocator:
                 logger.debug(f"Strategy 5 (TrG26d ancestor) found {len(containers)} items")
                 return containers
 
-        # ------------------------------------------------------------------ #
-        # Strategy 6 – role="feed" structural fallback                        #
-        # ------------------------------------------------------------------ #
-        feed = soup.find("div", role="feed")
-        if feed:
-            children = feed.find_all("div", recursive=False)
-            if children:
-                logger.debug(f"Strategy 6 (role=feed children) found {len(children)} items")
-                return children
+        # There is no role="feed" fallback on purpose. Search results and reviews
+        # use the same role, so it stored other businesses as posts.
 
         # ------------------------------------------------------------------ #
         # Strategy 7 – legacy ``ODSEW-BN9H-post`` class name                 #

@@ -1,155 +1,136 @@
-import logging
 import asyncio
-from playwright.async_api import Page, TimeoutError
+import logging
+import re
+from typing import Optional
+
+from playwright.async_api import Locator, Page
+
+from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-# Selectors for post containers — used both to verify navigation succeeded
-# and to detect inline-rendered posts that don't require a tab click.
-_POST_CONTAINER_SELECTORS = [
-    # Strategy 1 – stable data attributes (older DOM / some regions)
-    '[data-post-id]',
-    '[data-update-id]',
-    '[data-sharing-url]',
-    # Strategy 2 – known class names (current Google Maps DOM as of 2026)
-    '.localPostExpanded',
-    '.TrG26d',           # post body text container
-    # Strategy 3 - From the owner section (current Google Maps DOM)
-    '.SBD2Rc',
-    '.waIsr',
-    'div:has-text("From the owner") + div .SBD2Rc',
-    # Strategy 4 – ARIA feed (used by some business types)
-    '[role="feed"]',
-    # Strategy 5 – legacy class name
-    '.ODSEW-BN9H-post',
-]
+# Only markers that belong to a post. A generic role="feed" is deliberately absent:
+# search results and reviews use it too, and would be stored as posts. So is ".waIsr",
+# which the category buttons above the map share with posts.
+POST_SELECTOR = ", ".join(
+    [
+        "[data-post-id]",
+        "[data-update-id]",
+        "[data-sharing-url]",
+        ".localPostExpanded",
+        ".TrG26d",
+        ".SBD2Rc",
+        ".ODSEW-BN9H-post",
+    ]
+)
+# The page has settled once any of these exists: a place, a result list or a block.
+SETTLED_SELECTOR = (
+    '[role="main"] h1, [role="feed"] a[href*="/maps/place/"], '
+    '#captcha-form, .g-recaptcha, form[action*="consent."]'
+)
+_UPDATES_NAME = re.compile(r"^(updates|posts)\b", re.I)
+_LOCAL_POSTS_NAME = re.compile(r"(see|view)( all)? (local )?(posts|updates)", re.I)
+
+_COUNT_JS = """
+(selector) => [...document.querySelectorAll(selector)].filter(e => !e.parentElement?.closest(selector)).length
+"""
+
+_SCROLL_JS = """
+(selector) => {
+  const posts = document.querySelectorAll(selector);
+  const main = document.querySelector('[role="main"]');
+  const scrolls = e => /(auto|scroll)/.test(getComputedStyle(e).overflowY) && e.scrollHeight > e.clientHeight + 4;
+  // Without a post to start from, take the largest scrolling panel inside the business page.
+  let el = posts.length ? posts[posts.length - 1]
+    : [...(main?.querySelectorAll('*') ?? [])].filter(scrolls).sort((a, b) => b.scrollHeight - a.scrollHeight)[0] ?? main;
+  while (el && el !== document.documentElement) {
+    if (scrolls(el)) {
+      el.scrollTop = el.scrollHeight;
+      return true;
+    }
+    el = el.parentElement;
+  }
+  window.scrollTo(0, document.body.scrollHeight);
+  return false;
+}
+"""
 
 
 class ProfileNavigator:
+    """Moves around a business page. It never decides what the page means."""
+
     def __init__(self, page: Page):
         self.page = page
 
-    async def _posts_already_visible(self) -> bool:
-        """Returns True if post containers are already present in the DOM."""
-        for sel in _POST_CONTAINER_SELECTORS:
-            try:
-                count = await self.page.locator(sel).count()
-                if count > 0:
-                    logger.info(f"Posts already visible via selector '{sel}' (count={count})")
-                    return True
-            except Exception:
-                continue
+    async def open(self, url: str) -> Optional[int]:
+        """Open the page and wait for it to settle. Returns the HTTP status."""
+        response = await self.page.goto(url, wait_until="domcontentloaded")
+        status = response.status if response else None
+        if status is None or status < 400:  # an error page never settles into a business page
+            await self.page.wait_for_selector(SETTLED_SELECTOR, state="attached", timeout=15_000)
+        return status
+
+    async def post_count(self) -> int:
+        """Posts on the page. One post can carry several markers, inside one another."""
+        return await self.page.evaluate(_COUNT_JS, POST_SELECTOR)
+
+    async def open_updates(self) -> bool:
+        """Open the full list of posts. Returns False when the page offers none."""
+        main = self.page.locator('[role="main"]')
+        for candidate in (
+            main.get_by_role("tab", name=_UPDATES_NAME),
+            main.get_by_role("button", name=_LOCAL_POSTS_NAME),
+            main.get_by_role("button", name=_UPDATES_NAME),
+        ):
+            if await self._click_first(candidate):
+                await self._wait_for_posts()
+                return True
         return False
 
-    async def _try_click_updates_tab(self) -> bool:
-        """
-        Attempts to find and click the Updates/Posts tab using multiple selector
-        strategies that reflect how Google Maps renders tabs across different
-        DOM versions and regions.
-
-        Returns True if a tab was found and clicked (regardless of whether posts
-        were subsequently found — the caller checks that).
-        """
-        # Priority-ordered list of (selector, description) pairs.
-        # Each selector targets the Updates/Posts navigation tab element.
-        tab_strategies = [
-            # 1. aria-label on button (most reliable when present)
-            ('button[aria-label*="Updates"]',              "button[aria-label*=Updates]"),
-            ('button[aria-label*="Posts"]',                "button[aria-label*=Posts]"),
-            # 2. role=tab with matching inner text (current DOM)
-            ('[role="tab"]:has-text("Updates")',           "role=tab has-text(Updates)"),
-            ('[role="tab"]:has-text("Posts")',             "role=tab has-text(Posts)"),
-            # 3. Old Gpq6fc class pattern
-            ('div.Gpq6fc:has-text("Updates")',             "div.Gpq6fc Updates"),
-            ('div.Gpq6fc:has-text("Posts")',               "div.Gpq6fc Posts"),
-            # 4. Any clickable element whose visible text is exactly "Updates" or "Posts"
-            ('text="Updates"',                             "exact text=Updates"),
-            ('text="Posts"',                               "exact text=Posts"),
-        ]
-
-        for selector, description in tab_strategies:
-            try:
-                element = self.page.locator(selector).first
-                count = await element.count()
-                if count == 0:
-                    continue
-                logger.info(f"Found Updates tab via: {description}")
-                await element.click()
-                # Give the page time to load post content
-                await asyncio.sleep(2)
+    @staticmethod
+    async def _click_first(locator: Locator) -> bool:
+        for index in range(min(await locator.count(), 3)):
+            item = locator.nth(index)
+            if await item.is_visible():
+                await item.click(timeout=5_000)
                 return True
-            except Exception:
-                continue
-
         return False
 
-    async def _scroll_panel_for_posts(self) -> None:
-        """Scrolls the left-side business panel to trigger lazy-loaded post sections."""
-        try:
-            panel = self.page.locator('div[role="main"]').first
-            box = await panel.bounding_box()
-            if box:
-                cx = box["x"] + box["width"] * 0.3
-                cy = box["y"] + box["height"] * 0.5
-                for _ in range(8):
-                    await self.page.mouse.move(cx, cy)
-                    await self.page.mouse.wheel(0, 400)
-                    await asyncio.sleep(0.3)
-                await asyncio.sleep(1)
-        except Exception:
-            pass
+    async def look_for_latest_post(self) -> None:
+        """The limited view holds one post at most, so one scroll and a short wait are enough."""
+        await self.page.evaluate(_SCROLL_JS, POST_SELECTOR)
+        await self._wait_for_posts(2.0)
 
-    async def navigate_to_updates(self, target_url: str) -> bool:
-        """
-        Navigates to the given Google Maps business URL and attempts to surface
-        the business's Updates / Posts content.
+    async def _wait_for_posts(self, seconds: float = 8.0) -> None:
+        for _ in range(int(seconds / 0.25)):
+            if await self.post_count():
+                return
+            await asyncio.sleep(0.25)
 
-        Strategy (tried in order):
-          1. Navigate and wait for the main panel.
-          2. If post containers are already visible (some businesses render posts
-             inline without a separate tab), return True immediately.
-          3. Attempt to locate and click an Updates/Posts tab using multiple
-             selector strategies.
-          4. After a successful tab click, verify that post containers appeared.
-          5. If no tab was found, scroll the panel to trigger lazy loading and
-             check again for post containers.
-          6. Return False only when no posts are found after all strategies.
-        """
-        try:
-            logger.info(f"Navigating to: {target_url}")
-            await self.page.goto(target_url, wait_until="domcontentloaded")
-            await self.page.wait_for_selector('div[role="main"]', timeout=12000)
+    async def scroll_for_inline_posts(self) -> None:
+        """Scroll the overview, where some businesses show posts without a tab."""
+        for _ in range(8):
+            if await self.post_count():
+                return
+            await self.page.evaluate(_SCROLL_JS, POST_SELECTOR)
+            await asyncio.sleep(0.4)
 
-            # Step 2 – check if posts are already in the DOM
-            if await self._posts_already_visible():
-                return True
+    async def load_all_posts(self) -> None:
+        """Keep scrolling until no more posts appear or the limit is reached."""
+        seen, stalls = await self.post_count(), 0
+        while seen < settings.SCRAPER_MAX_POSTS and stalls < 3:
+            await self.page.evaluate(_SCROLL_JS, POST_SELECTOR)
+            await asyncio.sleep(0.8)
+            count = await self.post_count()
+            stalls = stalls + 1 if count <= seen else 0
+            seen = max(seen, count)
 
-            # Step 3 – try to click the Updates/Posts tab
-            clicked = await self._try_click_updates_tab()
-
-            if clicked:
-                # Step 4 – verify post containers appeared after the click
-                if await self._posts_already_visible():
-                    return True
-                # Tab was there but posts didn't load (e.g. no posts yet)
-                logger.info("Updates tab found and clicked, but no post containers appeared")
-                return False
-
-            # Step 5 – no tab found; scroll panel and try once more
-            logger.info("No Updates tab found via selectors; scrolling panel for lazy content")
-            await self._scroll_panel_for_posts()
-            if await self._posts_already_visible():
-                return True
-
-            logger.warning(
-                "Updates/Posts content not found after all strategies. "
-                "Business may not have any posts, or the page structure has changed."
-            )
-            return False
-
-        except TimeoutError:
-            logger.error("Timeout while navigating to business page")
-            return False
-        except Exception:
-            logger.exception("Unexpected error during navigation")
-            return False
+    async def expand_long_posts(self) -> None:
+        more = self.page.locator(POST_SELECTOR).get_by_role(
+            "button", name=re.compile(r"^(see |read |show )?more$", re.I)
+        )
+        for index in reversed(range(min(await more.count(), settings.SCRAPER_MAX_POSTS))):
+            try:
+                await more.nth(index).click(timeout=1_000)
+            except Exception as exc:
+                logger.debug("Could not expand a post: %s", exc)

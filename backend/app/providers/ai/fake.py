@@ -1,6 +1,7 @@
 from .base import AIProvider
-from app.schemas.analysis import AIAnalysisResult
+from app.schemas.analysis import AIAnalysisResult, CombinedIntelligenceOutput
 import json
+import re
 
 class FakeAIProvider(AIProvider):
     """A deterministic fake AI provider for testing."""
@@ -86,80 +87,34 @@ class FakeAIProvider(AIProvider):
         return res, {"raw": "{}"}
 
     async def generate_combined_intelligence(self, prompt: str):
+        """Cites the numbered items of the prompt, so the checks behind it can be tested."""
         if self.should_fail:
             raise ValueError("Fake provider failure simulated.")
-        from app.schemas.analysis import (
-            CombinedIntelligenceOutput,
-            CompetitorInsightItem,
-            MarketingIntelligenceSection,
-            StrategicDisconnect,
-            ActionableRecommendation,
-            SupportingEvidence,
-            ContentIdeaItem,
-        )
+        items = re.findall(r'^\[([PR]\d+)\] \{"business": "((?:[^"\\]|\\.)*)"', prompt, re.M)
+        cited = {}
+        for ref, business in items:
+            cited.setdefault(json.loads(f'"{business}"'), []).append(ref)
+        every = [ref for ref, _ in items][:3]
         output = CombinedIntelligenceOutput(
             competitor_insights=[
-                CompetitorInsightItem(
-                    competitor_name="Competitor Central",
-                    strengths=["Live entertainment", "Vibrant ambience"],
-                    weaknesses=["Slow weekend service", "Crowded seating"],
-                    customer_sentiment="Mixed (68% positive, 32% negative)",
-                    recurring_complaints=["Wait time over 45 minutes on Saturday evenings", "Orders delayed"],
-                    marketing_patterns=["Heavily promotes weekend live music and signature drinks"],
-                    positioning="Nightlife & Entertainment Hub"
-                )
+                dict(competitor_name=name, strengths=["Sample strength"], weaknesses=[],
+                     recurring_complaints=["Sample complaint"], marketing_patterns=["Sample pattern"],
+                     positioning="Sample positioning", evidence=refs)
+                for name, refs in cited.items()
             ],
-            marketing_intelligence=MarketingIntelligenceSection(
-                frequently_promoted_topics=["Weekend Events", "Happy Hour Specials", "Live Acoustic"],
-                common_offers=["2-for-1 cocktails before 7 PM", "Free appetizer with entree"],
-                posting_frequency="3-4 posts per week, predominantly Thursday to Saturday",
-                content_formats=["Image with short caption", "Flyer announcement"],
-                effective_ctas=["Book a table", "Call now"]
-            ),
             strategic_disconnects=[
-                StrategicDisconnect(
-                    competitor_name="Competitor Central",
-                    advertised_promise="Promotes seamless, vibrant weekend live music experiences in posts",
-                    customer_reality="Customer reviews repeatedly complain of 45+ minute wait times and delayed table service during live sets",
-                    opportunity="Position our venue for swift reservation seating, expedited service, and zero-wait dining before or during events",
-                    recommended_action="Run a targeted campaign highlighting 'Guaranteed Seating & On-Time Service' with fast-track online table reservations"
-                )
+                dict(competitor_name=name, advertised_promise="Sample promise", customer_reality="Sample reality",
+                     opportunity="Sample opportunity", recommended_action="Sample action", evidence=refs)
+                for name, refs in cited.items()
             ],
-            business_opportunities=[
-                "Capturing weekend dinner diners frustrated by neighboring long wait times",
-                "Promoting weekday business lunch express specials where competitors have no presence",
-                "Catering and group reservation packages"
-            ],
+            business_opportunities=[dict(opportunity="Sample opportunity", evidence=every)],
             actionable_recommendations=[
-                ActionableRecommendation(
-                    title="Launch 'Zero-Wait Weekend Dining' Campaign",
-                    description="Highlight guaranteed reservation times and fast table turnaround in marketing posts to directly contrast competitor wait complaints.",
-                    category="marketing",
-                    rationale="Directly targets the primary recurring complaint identified in competitor reviews.",
-                    priority="HIGH",
-                    supporting_evidence=[
-                        SupportingEvidence(
-                            source_type="review",
-                            business_name="Competitor Central",
-                            quote_or_summary="Reviewers consistently report waiting over 45 minutes for a table on Friday and Saturday nights."
-                        ),
-                        SupportingEvidence(
-                            source_type="post",
-                            business_name="Competitor Central",
-                            quote_or_summary="Competitor posts push 'Packed Saturday Nights' without addressing capacity limitations."
-                        )
-                    ]
-                )
+                dict(title="Sample recommendation", description="Sample", category="marketing",
+                     rationale="Sample", priority="HIGH", evidence=every)
             ],
             content_ideas=[
-                ContentIdeaItem(
-                    title="Skip the Line, Savor the Night",
-                    hook="Tired of waiting 45 minutes for a weekend table? We reserve your seat and your peace of mind.",
-                    angle="Directly addresses the weekend wait friction experienced at competitor venues.",
-                    suggested_format="Image with caption & Book Now CTA",
-                    target_audience="Couples and small groups looking for reliable weekend dinner reservations",
-                    evidence_backed_reason="Competitor Central reviews show 6 reviews in last 30 days citing extreme weekend wait times."
-                )
-            ]
+                dict(title="Sample idea", hook="Sample", angle="Sample", suggested_format="Image with caption",
+                     target_audience="Sample", evidence_backed_reason="Sample", evidence=every)
+            ],
         )
         return output, {"raw": "{}"}

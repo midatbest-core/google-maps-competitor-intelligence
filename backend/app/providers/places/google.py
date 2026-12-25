@@ -1,17 +1,22 @@
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import logging
 import re
 from typing import Any
-from urllib.parse import parse_qs, quote, urlparse
+from urllib.parse import quote
 
 import httpx
+
+from app.core.maps_urls import place_id_from_url
 
 
 logger = logging.getLogger(__name__)
 
 PLACES_API_BASE_URL = "https://places.googleapis.com/v1"
+MAX_ATTEMPTS = 3
+RETRY_BASE_SECONDS = 0.5
 TEXT_SEARCH_FIELD_MASK = "places.id,places.displayName,places.formattedAddress,nextPageToken"
 PLACE_DETAILS_FIELD_MASK = (
     "id,displayName,formattedAddress,rating,userRatingCount,reviews"
@@ -92,6 +97,29 @@ class GooglePlacesClient:
             if owns_client:
                 await client.aclose()
 
+    async def search_text(
+        self,
+        client: httpx.AsyncClient,
+        payload: dict[str, Any],
+        *,
+        field_mask: str,
+        operation: str,
+    ) -> dict[str, Any]:
+        """One page of Text Search. The result always has a "places" list."""
+        self._require_api_key()
+        page = await self._request(
+            client,
+            "POST",
+            f"{PLACES_API_BASE_URL}/places:searchText",
+            field_mask=field_mask,
+            json=payload,
+            operation=operation,
+        )
+        places = page.get("places", [])
+        if not isinstance(places, list):
+            raise GooglePlacesAPIError(f"Google Places returned an invalid {operation} response")
+        return {**page, "places": places}
+
     def _require_api_key(self) -> None:
         if not self.api_key:
             raise GooglePlacesConfigurationError(
@@ -109,16 +137,7 @@ class GooglePlacesClient:
         if not google_maps_url:
             return None
 
-        try:
-            query = parse_qs(urlparse(google_maps_url).query)
-        except ValueError:
-            return None
-
-        for key in ("query_place_id", "place_id"):
-            value = query.get(key, [None])[0]
-            if value and PLACE_ID_PATTERN.fullmatch(value):
-                return value
-        return None
+        return place_id_from_url(google_maps_url)
 
     async def _resolve_place_id(
         self,
@@ -196,9 +215,12 @@ class GooglePlacesClient:
 
         scored.sort(key=lambda item: item[0], reverse=True)
         score, candidate = scored[0]
+        if len(scored) > 1 and scored[1][0] == score and scored[1][1]["id"] != candidate["id"]:
+            # Two equally good matches, for example two branches of one chain.
+            return None
         if score >= 100:
             return candidate
-        if not require_confident_match and (score >= 60 or len(scored) == 1):
+        if not require_confident_match and score >= 60:
             return candidate
         return None
 
@@ -252,7 +274,7 @@ class GooglePlacesClient:
             text_value = (review.get("text") or {}).get("text")
             if not text_value:
                 text_value = (review.get("originalText") or {}).get("text")
-            if not text_value:
+            if not text_value and review.get("rating") is None:
                 continue
             reviews.append(
                 {
@@ -265,6 +287,9 @@ class GooglePlacesClient:
                     "author_name": (review.get("authorAttribution") or {}).get(
                         "displayName"
                     ),
+                    "author_photo_url": (review.get("authorAttribution") or {}).get("photoUri"),
+                    "source_id": review.get("name"),
+                    "language": (review.get("text") or {}).get("languageCode"),
                 }
             )
 
@@ -293,14 +318,24 @@ class GooglePlacesClient:
             "X-Goog-Api-Key": self.api_key,
             "X-Goog-FieldMask": field_mask,
         }
-        try:
-            response = await client.request(method, url, headers=headers, json=json)
-        except httpx.TimeoutException as exc:
-            raise GooglePlacesAPIError(f"Google Places {operation} timed out") from exc
-        except httpx.RequestError as exc:
-            raise GooglePlacesAPIError(
-                f"Google Places {operation} could not be reached"
-            ) from exc
+        for attempt in range(MAX_ATTEMPTS):
+            last_attempt = attempt == MAX_ATTEMPTS - 1
+            try:
+                response = await client.request(method, url, headers=headers, json=json)
+            except httpx.TimeoutException as exc:
+                if last_attempt:
+                    raise GooglePlacesAPIError(f"Google Places {operation} timed out") from exc
+            except httpx.RequestError as exc:
+                if last_attempt:
+                    raise GooglePlacesAPIError(
+                        f"Google Places {operation} could not be reached"
+                    ) from exc
+            else:
+                if last_attempt or not (
+                    response.status_code == 429 or response.status_code >= 500
+                ):
+                    break
+            await asyncio.sleep(RETRY_BASE_SECONDS * 2**attempt)
 
         if response.status_code == 404 and not_found_is_resolution_error:
             raise _PlaceNotFoundError("Google Place ID was not found or is no longer valid")

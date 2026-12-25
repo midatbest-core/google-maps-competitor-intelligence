@@ -1,6 +1,8 @@
 from sqlalchemy.orm import Session
 from typing import List, Tuple
 from app.models.analysis import PostEmbedding
+from app.models.post import Post
+from app.repositories.post_repo import visible_posts
 
 class SimilarityService:
     def __init__(self, db: Session):
@@ -33,7 +35,8 @@ class SimilarityService:
         results = self.db.query(
             PostEmbedding, 
             (1 - PostEmbedding.embedding.cosine_distance(source.embedding)).label('similarity')
-        ).filter(
+        ).join(Post, Post.id == PostEmbedding.post_id).filter(
+            visible_posts(source.post.workspace_id),
             PostEmbedding.id != embedding_id,
             PostEmbedding.embedding_model == source.embedding_model
         ).order_by(
